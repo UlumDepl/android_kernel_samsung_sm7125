@@ -1,0 +1,579 @@
+name: Build Piko Kernel
+
+#  1. Triggers & Permissions
+on:
+  push:
+    branches:
+      - oneui/android16
+    paths-ignore:
+      - '**.md'
+  workflow_dispatch:
+    inputs:
+      target:
+        description: 'Target device'
+        type: choice
+        required: true
+        default: 'a72q'
+        options:
+          - a72q
+          - a52q
+      ksu:
+        description: 'Kernel variant'
+        type: choice
+        required: true
+        default: 'ksu'
+        options:
+          - ksu
+          - vanilla
+      pack_dtb:
+        description: 'Sertakan dtb di AnyKernel3 ZIP'
+        type: boolean
+        required: false
+        default: true
+      pack_dtbo:
+        description: 'Sertakan dtbo.img di AnyKernel3 ZIP'
+        type: boolean
+        required: false
+        default: true
+      release:
+        description: 'Upload GitHub release'
+        type: boolean
+        required: true
+        default: false
+      changelog:
+        description: 'Release changelog'
+        type: string
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+#  2. Global Environment
+env:
+  CLANG_TAG: clang-r596125
+  CLANG_URL: https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/mirror-goog-main-llvm-toolchain-source/clang-r596125.tar.gz
+  KBUILD_BUILD_USER: UlumDepl
+  KBUILD_BUILD_HOST: piko
+  CLEAN_BUILD: "1"
+
+#  3. Build Job
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      device_name: ${{ steps.meta.outputs.device_name }}
+      device_label: ${{ steps.meta.outputs.device_label }}
+      zip_name: ${{ steps.meta.outputs.zip_name }}
+      boot_img_name: ${{ steps.meta.outputs.boot_img_name }}
+      dtbo_img_name: ${{ steps.meta.outputs.dtbo_img_name }}
+      kernel_rel: ${{ steps.meta.outputs.kernel_rel }}
+      variant_tag: ${{ steps.meta.outputs.variant_tag }}
+      release_tag: ${{ steps.meta.outputs.release_tag }}
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v7
+        with:
+          submodules: true
+          fetch-depth: 1
+
+      - name: Cleanup runner & install deps
+        run: |
+          set -euo pipefail
+          echo "BUILD_START=$(date +%s)" >> "$GITHUB_ENV"
+          echo "=== Disk sebelum cleanup ==="
+          df -h /
+          sudo rm -rf \
+            /usr/share/dotnet \
+            /usr/local/lib/android \
+            /opt/ghc \
+            /opt/hostedtoolcache/CodeQL \
+            /usr/share/swift \
+            /usr/local/share/boost
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential bc bison flex libssl-dev libelf-dev \
+            cpio python3 git curl ca-certificates unzip wget zip zstd
+          sudo apt-get clean
+          sudo rm -rf /var/lib/apt/lists/*
+          echo "=== Disk sesudah cleanup ==="
+          df -h /
+
+      - name: Cache LLVM toolchain
+        uses: actions/cache@v5
+        with:
+          path: llvm-aosp
+          key: llvm-aosp-${{ env.CLANG_TAG }}
+
+      - name: Setup Clang & packaging repos
+        run: |
+          set -euo pipefail
+          if [ ! -x llvm-aosp/bin/clang ]; then
+            mkdir -p llvm-aosp
+            curl -fsSL "${CLANG_URL}" | tar -xz -C llvm-aosp
+          fi
+          llvm-aosp/bin/clang --version | head -n 1
+          [ -d mkbootimg ]  || git clone --depth=1 https://android.googlesource.com/platform/system/tools/mkbootimg
+          [ -d boot ]       || git clone --depth=1 -b ramdisk https://github.com/frstprjkt/boot_samsung_sm7125 boot
+          [ -d AnyKernel3 ] || git clone --depth=1 -b master https://github.com/osm0sis/AnyKernel3 AnyKernel3
+
+      - name: Build kernel
+        env:
+          DEVICE_NAME: ${{ inputs.target || 'a72q' }}
+          KSU_VARIANT: ${{ inputs.ksu || 'ksu' }}
+          USE_CCACHE: "0"
+          PACK_DTB: ${{ inputs.pack_dtb != false && '1' || '0' }}
+          PACK_DTBO: ${{ inputs.pack_dtbo != false && '1' || '0' }}
+          ANYKERNEL_REPO: https://github.com/osm0sis/AnyKernel3.git
+          ANYKERNEL_BRANCH: master
+        run: |
+          chmod +x .github/build.sh
+          bash .github/build.sh "${DEVICE_NAME}"
+
+      - name: Export metadata
+        id: meta
+        if: success()
+        run: |
+          RELEASE_TAG="v${{ github.run_number }}-$(TZ='Asia/Jakarta' date '+%Y%m%d-%H%M%S')"
+          {
+            echo "device_name=${DEVICE_NAME}"
+            echo "device_label=${DEVICE_LABEL}"
+            echo "zip_name=${ZIP_NAME}"
+            echo "boot_img_name=${BOOT_IMG_NAME}"
+            echo "dtbo_img_name=${DTBO_IMG_NAME}"
+            echo "kernel_rel=${KERNEL_REL}"
+            echo "variant_tag=${VARIANT_TAG}"
+            echo "release_tag=${RELEASE_TAG}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Upload artifacts
+        if: success()
+        uses: actions/upload-artifact@v7
+        with:
+          name: PikoKernel-${{ env.DEVICE_NAME }}-${{ env.VARIANT_TAG }}-${{ github.run_number }}
+          path: |
+            ${{ env.ZIP_PATH }}
+            ${{ env.BOOT_IMG_PATH }}
+            ${{ env.DTBO_IMG_PATH }}
+          if-no-files-found: warn
+
+      - name: Upload diagnostics
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: build-diag-${{ inputs.target || 'a72q' }}-${{ github.run_number }}
+          path: |
+            build.log
+            out/.config
+          if-no-files-found: ignore
+
+      - name: Notify Telegram
+        if: always()
+        env:
+          JOB_STATUS: ${{ job.status }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TARGET_INPUT: ${{ inputs.target || 'a72q' }}
+          KSU_INPUT: ${{ inputs.ksu || 'ksu' }}
+          RELEASE_INPUT: ${{ inputs.release || false }}
+          REF_NAME: ${{ github.ref_name }}
+          SHA: ${{ github.sha }}
+          ACTOR: ${{ github.actor }}
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          python3 - <<'PY'
+          import datetime, gzip, hashlib, html, json, os, re, shutil, subprocess, sys, textwrap
+
+          token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+          chat_id = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+          if not token or not chat_id:
+              print("TELEGRAM_BOT_TOKEN atau TELEGRAM_CHAT_ID kosong.", file=sys.stderr)
+              sys.exit(1)
+
+          API = f"https://api.telegram.org/bot{token}"
+          LIMIT = 50 * 1024 * 1024
+
+          INNER = 34
+          LABEL_W = 10
+          SEP = " : "
+          VAL_W = INNER - LABEL_W - len(SEP)
+          BORDER = "+" + "-" * (INNER + 2) + "+"
+
+          def box_line(text=""):
+              return f"| {text[:INNER]:<{INNER}} |"
+
+          def box_center(title):
+              return box_line(title.center(INNER))
+
+          def box_kv(label, value):
+              val = str(value).strip() or "-"
+              wrapped = textwrap.wrap(val, width=VAL_W, break_long_words=True, break_on_hyphens=False) or ["-"]
+              out = [box_line(f"{label:<{LABEL_W}}{SEP}{wrapped[0]}")]
+              pad = " " * (LABEL_W + len(SEP))
+              for chunk in wrapped[1:]:
+                  out.append(box_line(f"{pad}{chunk}"))
+              return out
+
+          def fmt_size(b):
+              if b is None or b <= 0:
+                  return "-"
+              if b >= 1024 * 1024:
+                  return f"{b / (1024 * 1024):.1f} MB"
+              return f"{b / 1024:.0f} KB"
+
+          def calc_md5(path):
+              if not path or not os.path.isfile(path):
+                  return "-"
+              h = hashlib.md5()
+              with open(path, "rb") as f:
+                  for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                      h.update(chunk)
+              return h.hexdigest()
+
+          def is_enabled_str(val):
+              return str(val).strip().lower() in ("1", "true", "yes", "y", "on")
+
+          def get_clang_raw(log_path):
+              raw = os.environ.get("CLANG_FULL", "").strip()
+              if not raw:
+                  clang_bin = os.path.join("llvm-aosp", "bin", "clang")
+                  if not (os.path.isfile(clang_bin) and os.access(clang_bin, os.X_OK)):
+                      clang_bin = shutil.which("clang") or ""
+                  if clang_bin:
+                      r = subprocess.run([clang_bin, "--version"], capture_output=True, text=True)
+                      raw = (r.stdout.splitlines() or [""])[0].strip()
+              if not raw and log_path and os.path.isfile(log_path):
+                  with open(log_path, "r", errors="replace") as f:
+                      for ln in f:
+                          if "Toolchain:" in ln:
+                              raw = ln.split("Toolchain:", 1)[1].strip()
+                              break
+              return raw
+
+          def format_compiler_full(raw):
+              if not raw:
+                  return "unknown"
+              clean = re.sub(r"\s*\(https?://[^)]*\)", "", raw).strip()
+              clean = re.sub(r"\bclang version\s+", "clang ", clean)
+              return clean or raw
+
+          def format_clang_short(raw):
+              mv = re.search(r"\b(\d+\.\d+\.\d+)\b", raw or "")
+              mr = re.search(r"\br\d+[a-z]*\b", raw or "")
+              ver = mv.group(1) if mv else (os.environ.get("CLANG_VER", "").strip() or "unknown")
+              rev = mr.group(0) if mr else os.environ.get("CLANG_REV", "").strip()
+              if not rev:
+                  mt = re.search(r"r\d+[a-z]*", os.environ.get("CLANG_TAG", ""))
+                  if mt:
+                      rev = mt.group(0)
+              return f"{ver} ({rev})" if rev else ver
+
+          def detect_linker():
+              lld_bin = os.path.join("llvm-aosp", "bin", "ld.lld")
+              if not (os.path.isfile(lld_bin) and os.access(lld_bin, os.X_OK)):
+                  lld_bin = shutil.which("ld.lld") or ""
+              if lld_bin:
+                  r = subprocess.run([lld_bin, "--version"], capture_output=True, text=True)
+                  first = (r.stdout.splitlines() or [""])[0].strip()
+                  m = re.search(r"\b(LLD\s+\d+\.\d+(?:\.\d+)?)\b", first, re.I)
+                  if m:
+                      return m.group(1)
+                  clean = re.sub(r"\s*\([^)]*\)", "", first).strip()
+                  if clean:
+                      return clean
+              return "unknown"
+
+          def prepare_log(path):
+              if not path or not os.path.isfile(path):
+                  return None, "Missing", 0
+              sz = os.path.getsize(path)
+              if sz == 0:
+                  return None, "Empty", 0
+              if sz <= LIMIT:
+                  return path, "Sent", sz
+              gz = f"{path}.gz"
+              with open(path, "rb") as src, gzip.open(gz, "wb", compresslevel=6) as dst:
+                  shutil.copyfileobj(src, dst)
+              gz_sz = os.path.getsize(gz)
+              if gz_sz <= LIMIT:
+                  return gz, "Sent(gz)", gz_sz
+              return None, "Artifact", sz
+
+          def check_file(path):
+              if not path or not os.path.isfile(path):
+                  return None, "Skipped", 0
+              sz = os.path.getsize(path)
+              if sz <= 0:
+                  return None, "Skipped", 0
+              return (path, "Sent", sz) if sz <= LIMIT else (None, "Artifact", sz)
+
+          def count_broken_pipe(path):
+              if path and os.path.isfile(path):
+                  with open(path, "r", errors="replace") as f:
+                      return sum(1 for ln in f if "Broken pipe" in ln)
+              try:
+                  return int(os.environ.get("BROKEN_PIPE_COUNT", "0"))
+              except ValueError:
+                  return 0
+
+          def extract_error(path):
+              if not path or not os.path.isfile(path):
+                  return "build.log tidak ditemukan"
+              ansi = re.compile(r"\x1B\[[0-9;]*[mK]")
+              pat = re.compile(r"(error:|fatal error:|undefined reference|no rule to make target|failed:|make.*error|llvm error:)", re.I)
+              cleaned, hits = [], []
+              with open(path, "r", errors="replace") as f:
+                  for raw in f:
+                      ln = ansi.sub("", raw).strip()
+                      if not ln:
+                          continue
+                      cleaned.append(ln)
+                      if pat.search(ln):
+                          hits.append(ln)
+              source = hits if hits else cleaned[-25:]
+              counts = {}
+              for ln in source:
+                  counts[ln] = counts.get(ln, 0) + 1
+              dedup = [f"{k} (x{v})" if v > 1 else k for k, v in counts.items()]
+              txt = "\n".join(dedup[-12:]) if dedup else "Tidak ada detail error di build.log"
+              return ("...\n" + txt[-1796:]) if len(txt) > 1800 else txt
+
+          def plain_len(html_text):
+              return len(html.unescape(re.sub(r"<[^>]+>", "", html_text)))
+
+          def tg_call(args):
+              r = subprocess.run(args, capture_output=True, text=True)
+              if r.returncode != 0:
+                  print(r.stderr or r.stdout, file=sys.stderr)
+                  sys.exit(1)
+              try:
+                  data = json.loads(r.stdout)
+              except json.JSONDecodeError:
+                  print(r.stdout, file=sys.stderr)
+                  sys.exit(1)
+              if not data.get("ok"):
+                  print(json.dumps(data, indent=2), file=sys.stderr)
+                  sys.exit(1)
+
+          def send_msg(text_html):
+              tg_call([
+                  "curl", "-sS", "-X", "POST", f"{API}/sendMessage",
+                  "--data-urlencode", f"chat_id={chat_id}",
+                  "--data-urlencode", "parse_mode=HTML",
+                  "--data-urlencode", "disable_web_page_preview=true",
+                  "--data-urlencode", f"text={text_html}",
+              ])
+
+          def send_files(files, cap_html):
+              if len(files) == 1:
+                  _, path = files[0]
+                  tg_call([
+                      "curl", "-sS", "-X", "POST", f"{API}/sendDocument",
+                      "--form-string", f"chat_id={chat_id}",
+                      "--form-string", "parse_mode=HTML",
+                      "--form-string", f"caption={cap_html}",
+                      "-F", f"document=@{path}",
+                  ])
+              else:
+                  items = [{"type": "document", "media": f"attach://{k}"} for k, _ in files]
+                  items[-1]["caption"] = cap_html
+                  items[-1]["parse_mode"] = "HTML"
+                  cmd = [
+                      "curl", "-sS", "-X", "POST", f"{API}/sendMediaGroup",
+                      "--form-string", f"chat_id={chat_id}",
+                      "--form-string", f"media={json.dumps(items)}",
+                  ]
+                  for k, p in files:
+                      cmd += ["-F", f"{k}=@{p}"]
+                  tg_call(cmd)
+
+          # --- Kumpulkan metadata ---
+          job_status = os.environ.get("JOB_STATUS", "failure").lower()
+          is_ok = job_status == "success"
+
+          dev = os.environ.get("DEVICE_NAME") or os.environ.get("TARGET_INPUT") or "a72q"
+          raw_label = os.environ.get("DEVICE_LABEL") or ("Samsung Galaxy A72" if dev == "a72q" else "Samsung Galaxy A52")
+          short_label = re.sub(r"^Samsung\s+", "", raw_label).strip()
+          var_raw = os.environ.get("VARIANT_TAG") or os.environ.get("KSU_INPUT") or "ksu"
+          variant = "KernelSU" if var_raw == "ksu" else "Vanilla"
+          def_raw = os.environ.get("DEFCONFIG") or f"vendor/samsung/{dev}_defconfig"
+          def_short = " ".join(os.path.basename(p) for p in def_raw.split())
+
+          krel = os.environ.get("KERNEL_REL", "unknown").strip() or "unknown"
+          kver_clean = re.sub(r"-g[0-9a-f]+(-dirty)?$", "", krel) if krel != "unknown" else "unknown"
+
+          branch = os.environ.get("REF_NAME", "-") or "-"
+          full_sha = os.environ.get("SHA", "").strip()
+          sha = (full_sha[:7]) or "-"
+          repo_url = os.environ.get("REPO_URL", "").strip()
+          commit_url = f"{repo_url}/commit/{full_sha}" if (repo_url and full_sha) else ""
+          run_url = os.environ.get("RUN_URL", "").strip()
+          actor = os.environ.get("ACTOR", "-") or "-"
+          build_user = os.environ.get("KBUILD_BUILD_USER", "UlumDepl").strip() or "UlumDepl"
+          build_host_name = os.environ.get("KBUILD_BUILD_HOST", "piko").strip() or "piko"
+          build_host = f"{build_user}@{build_host_name}"
+          build_type = "Release" if is_enabled_str(os.environ.get("RELEASE_INPUT", "false")) else "Testing"
+          clean_build = "Yes" if is_enabled_str(os.environ.get("CLEAN_BUILD", "0")) else "No"
+
+          log_path = os.environ.get("LOG_PATH") or "build.log"
+          clang_raw = get_clang_raw(log_path)
+          compiler_full = format_compiler_full(clang_raw)
+          clang_short = format_clang_short(clang_raw)
+          linker_str = detect_linker()
+          bp = count_broken_pipe(log_path)
+          bp_str = f"{bp}x" if bp > 0 else "0"
+
+          now_wib = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=7)))
+          ts_str = now_wib.strftime("%d/%m/%Y %H:%M WIB")
+          try:
+              start_ts = int(os.environ.get("BUILD_START", "0"))
+              dur_s = max(0, int(datetime.datetime.now(datetime.timezone.utc).timestamp()) - start_ts) if start_ts > 0 else 0
+              dur_str = f"{dur_s // 60}m {dur_s % 60:02d}s" if start_ts > 0 else "-"
+          except ValueError:
+              dur_str = "-"
+
+          log_file, log_stat, log_sz = prepare_log(log_path)
+
+          if is_ok:
+              zip_path = os.environ.get("ZIP_PATH", "")
+              boot_path = os.environ.get("BOOT_IMG_PATH", "")
+              dtbo_path = os.environ.get("DTBO_IMG_PATH", "")
+
+              zp, zs, _ = check_file(zip_path)
+              bp_file, bs, _ = check_file(boot_path)
+              dp, ds, _ = check_file(dtbo_path)
+
+              attachments = []
+              if zp: attachments.append(("zip", zp))
+              if bp_file: attachments.append(("boot", bp_file))
+              if dp: attachments.append(("dtbo", dp))
+              if log_file: attachments.append(("log", log_file))
+
+              zip_md5 = calc_md5(zip_path)
+              if commit_url:
+                  commit_html = f'<a href="{html.escape(commit_url, quote=True)}">({html.escape(sha)})</a>'
+              else:
+                  commit_html = f"<code>({html.escape(sha)})</code>"
+
+              info_lines = [
+                  "Build info:",
+                  f"Device: <code>{html.escape(short_label)} [{html.escape(dev)}]</code>",
+                  f"Kernel Version: <code>{html.escape(kver_clean)}</code>",
+                  f"Variant: <code>{html.escape(variant)}</code>",
+                  f"Compiler: <code>{html.escape(compiler_full)}</code>",
+                  f"Linker: <code>{html.escape(linker_str)}</code>",
+                  f"Build host: <code>{html.escape(build_host)}</code>",
+                  f"Branch: <code>{html.escape(branch)}</code>",
+                  f"Commit: {commit_html}",
+                  f"Build type: <code>{html.escape(build_type)}</code>",
+                  f"Clean build: <code>{html.escape(clean_build)}</code>",
+              ]
+              if bp > 0:
+                  info_lines.append(f"Broken pipe: <code>{bp}x</code>")
+              info_lines.append("MD5:")
+              info_lines.append(f"<code>{html.escape(zip_md5)}</code>")
+
+              notes = []
+              if bs == "Artifact":
+                  notes.append("boot.img (&gt;50 MB)")
+              if log_stat == "Artifact":
+                  notes.append("build.log (&gt;50 MB)")
+              if notes:
+                  info_lines.append(f"Artifacts only: <code>{', '.join(notes)}</code>")
+
+              cap_html = "\n".join(info_lines)
+              short_cap = f"Build info: <code>{html.escape(dev)} | {html.escape(variant)} | ({html.escape(sha)})</code>"
+
+              if attachments and plain_len(cap_html) <= 1020:
+                  send_files(attachments, cap_html)
+              else:
+                  send_msg(cap_html)
+                  if attachments:
+                      send_files(attachments, short_cap)
+          else:
+              title = "PIKO KERNEL - CANCELLED" if job_status == "cancelled" else "PIKO KERNEL - FAILED"
+              lines = [BORDER, box_center(title), BORDER]
+              lines += box_kv("Device", f"{short_label} [{dev}]")
+              lines += box_kv("Variant", variant)
+              lines += box_kv("Defconfig", def_short)
+              lines += box_kv("Clang", clang_short)
+              lines += box_kv("Linker", linker_str)
+              lines += box_kv("Branch", branch)
+              lines += box_kv("Commit", f"{sha} ({actor})")
+              lines += box_kv("CleanBuild", clean_build)
+              lines += box_kv("Duration", dur_str)
+              lines += box_kv("Built", ts_str)
+              lines += box_kv("BrokenPipe", bp_str)
+              lines += box_kv("Build Log", f"{log_stat} ({fmt_size(log_sz)})" if log_sz else log_stat)
+              lines.append(BORDER)
+
+              err_txt = extract_error(log_path)
+              err_hdr = "\n".join([BORDER, box_center("ERROR SUMMARY"), BORDER])
+              msg_html = (
+                  f"<pre><code>{html.escape(chr(10).join(lines))}</code></pre>\n"
+                  f"<pre><code>{html.escape(err_hdr)}\n{html.escape(err_txt)}\n{BORDER}</code></pre>"
+              )
+              if run_url:
+                  msg_html += f'\n<a href="{html.escape(run_url, quote=True)}">Open Actions Run</a>'
+              send_msg(msg_html)
+
+              if log_file:
+                  log_cap = "\n".join([BORDER, box_center(f"LOG | {dev} | {sha}"), BORDER])
+                  send_files([("log", log_file)], f"<pre><code>{html.escape(log_cap)}</code></pre>")
+          PY
+
+      - name: Post-build cleanup
+        if: always()
+        run: |
+          rm -rf out mkbootimg boot AnyKernel3 *.zip *.img build.log build.log.gz
+          df -h /
+
+#  4. Release Job
+  release:
+    if: ${{ inputs.release == true }}
+    needs: build
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download artifacts
+        uses: actions/download-artifact@v8
+        with:
+          pattern: PikoKernel-*
+          path: artifacts
+          merge-multiple: true
+
+      - name: Generate release notes
+        env:
+          CHANGELOG_INPUT: ${{ inputs.changelog }}
+        run: |
+          {
+            echo "**Device:** ${{ needs.build.outputs.device_label }} (${{ needs.build.outputs.device_name }})"
+            echo "**Kernel:** ${{ needs.build.outputs.kernel_rel }}"
+            echo "**Variant:** ${{ needs.build.outputs.variant_tag }}"
+            echo "**Commit:** [${{ github.sha }}](${{ github.server_url }}/${{ github.repository }}/commit/${{ github.sha }})"
+            echo ""
+            echo "**Artifacts:**"
+            echo "- \`${{ needs.build.outputs.zip_name }}\` (AnyKernel3 flashable ZIP)"
+            echo "- \`${{ needs.build.outputs.boot_img_name }}\` (Direct boot image)"
+            echo "- \`${{ needs.build.outputs.dtbo_img_name }}\` (Direct DTBO image)"
+            if [ -n "$CHANGELOG_INPUT" ]; then
+              echo ""
+              echo "**Changelog:**"
+              printf '%s\n' "$CHANGELOG_INPUT"
+            fi
+          } > release_notes.md
+
+      - name: Create release
+        uses: softprops/action-gh-release@v3
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tag_name: "${{ needs.build.outputs.release_tag }}"
+          name: "PikoKernel-${{ needs.build.outputs.device_name }}-${{ needs.build.outputs.variant_tag }}-${{ github.run_number }}"
+          body_path: release_notes.md
+          files: |
+            artifacts/*.zip
+            artifacts/*.img
+          fail_on_unmatched_files: true
