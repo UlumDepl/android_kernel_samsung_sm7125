@@ -545,11 +545,21 @@ static void wma_handle_monitor_mode_vdev_detach(tp_wma_handle wma,
 						uint8_t vdev_id)
 {
 	struct wma_txrx_node *iface;
+	struct del_bss_resp resp;
 
 	iface = &wma->interfaces[vdev_id];
+	/*
+	 * The VDEV MLME state machine consumes the event synchronously and
+	 * never takes ownership of the event data, so deliver a stack resp.
+	 * The event is always sent - even if memory cannot be allocated -
+	 * so the state machine never waits for a response that will never
+	 * arrive, and the resp can never leak.
+	 */
+	resp.vdev_id = vdev_id;
+	resp.status = QDF_STATUS_SUCCESS;
 	wlan_vdev_mlme_sm_deliver_evt(iface->vdev,
 				      WLAN_VDEV_SM_EV_DOWN,
-				      0, NULL);
+				      sizeof(resp), &resp);
 	iface->vdev_active = false;
 }
 
@@ -1013,11 +1023,21 @@ static void wma_find_mcc_ap(tp_wma_handle wma, uint8_t vdev_id, bool add)
  * Return: none
  */
 static void wma_handle_hidden_ssid_restart(tp_wma_handle wma,
+	struct del_bss_resp resp;
 					   struct wma_txrx_node *iface)
 {
+	/*
+	 * The VDEV MLME state machine consumes the event synchronously and
+	 * never takes ownership of the event data, so deliver a stack resp.
+	 * The event is always sent - even if memory cannot be allocated -
+	 * so the state machine never waits for a response that will never
+	 * arrive, and the resp can never leak.
+	 */
+	resp.vdev_id = vdev_id;
+	resp.status = QDF_STATUS_SUCCESS;
 	wlan_vdev_mlme_sm_deliver_evt(iface->vdev,
 				      WLAN_VDEV_SM_EV_RESTART_RESP,
-				      0, NULL);
+				      sizeof(resp), &resp);
 }
 
 static void wma_peer_send_phymode(struct wlan_objmgr_vdev *vdev,

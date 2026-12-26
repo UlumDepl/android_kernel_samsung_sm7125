@@ -29,6 +29,8 @@
 #include <linux/init.h>
 #include <linux/etherdevice.h>
 #include <linux/wireless.h>
+#include <linux/cred.h>
+#include <linux/uidgid.h>
 #include "osif_sync.h"
 #include <wlan_hdd_includes.h>
 #include <net/arp.h>
@@ -149,6 +151,9 @@
 #include "wlan_hdd_thermal.h"
 #include <ol_defines.h>
 #include "wlan_hdd_cfr.h"
+#ifdef FEATURE_FRAME_INJECTION_SUPPORT
+#include "wlan_hdd_frame_inject.h"
+#endif
 #include <qdf_hang_event_notifier.h>
 #include "hif.h"
 #include "wlan_hdd_ioctl.h"
@@ -15308,7 +15313,12 @@ const struct wiphy_vendor_command hdd_wiphy_vendor_commands[] = {
 	},
 #endif
 	FEATURE_SAR_LIMITS_VENDOR_COMMANDS
+#ifdef FEATURE_FRAME_INJECTION_SUPPORT
+	FEATURE_FRAME_INJECTION_VENDOR_COMMANDS,
+#endif
+#ifdef WLAN_BCN_RECV_FEATURE
 	BCN_RECV_FEATURE_VENDOR_COMMANDS
+#endif
 
 	{
 		.info.vendor_id = QCA_NL80211_VENDOR_ID,
@@ -16783,9 +16793,50 @@ static int __wlan_hdd_cfg80211_change_iface(struct wiphy *wiphy,
 		new_mode = QDF_P2P_DEVICE_MODE;
 
 	hdd_debug("Changing mode for '%s' from %s to %s",
-		  ndev->name,
-		  qdf_opmode_str(adapter->device_mode),
-		  qdf_opmode_str(new_mode));
+	ndev->name,
+	qdf_opmode_str(adapter->device_mode),
+	qdf_opmode_str(new_mode));
+
+	/*
+	 * SAFE MONITOR MODE TRANSITION
+	 * If the interface is already in MONITOR mode and requested type is MONITOR,
+	 * update the nl80211 pointer smoothly without forcing subsystem exit.
+	 */
+	if (adapter->device_mode == QDF_MONITOR_MODE &&
+	    new_mode == QDF_MONITOR_MODE) {
+		ndev->ieee80211_ptr->iftype = type;
+		hdd_exit();
+		return 0;
+	}
+
+	/*
+	 * SAFE EXIT FOR MONITOR MODE:
+	 * Prevent system crash / soft reboot when Android netd resets interface mode
+	 * during reboot or shutdown sequences.
+	 */
+	if (adapter->device_mode == QDF_MONITOR_MODE &&
+	    new_mode != QDF_MONITOR_MODE) {
+		hdd_debug("Bypassing strict monitor mode exit lock for %s", ndev->name);
+	}
+
+	/*
+	 * Android framework daemons can race monitor mode by forcing station
+	 * iftype transitions right after monitor enable. Reject non-root
+	 * monitor->non-monitor requests while monitor global mode is active.
+	 *
+	 * Return an error instead of success so cfg80211 doesn't WARN on
+	 * iftype mismatch (it expects iftype to match @type when callback
+	 * returns success).
+	 */
+	if ((adapter->device_mode == QDF_MONITOR_MODE ||
+	    hdd_get_conparam() == QDF_GLOBAL_MONITOR_MODE) &&
+	    new_mode != QDF_MONITOR_MODE &&
+	    !uid_eq(current_euid(), GLOBAL_ROOT_UID)) {
+		hdd_warn_rl("rejecting monitor->%s iface change from %s",
+			    qdf_opmode_str(new_mode), current->comm);
+		hdd_exit();
+		return -EOPNOTSUPP;
+	}
 
 	errno = hdd_trigger_psoc_idle_restart(hdd_ctx);
 	if (errno) {
@@ -18682,12 +18733,25 @@ static int wlan_hdd_cfg80211_connect_start(struct hdd_adapter *adapter,
 		qdf_runtime_pm_prevent_suspend(
 				&hdd_ctx->runtime_context.connect);
 		hdd_prevent_suspend_timeout(HDD_WAKELOCK_CONNECT_COMPLETE,
-					    WIFI_POWER_EVENT_WAKELOCK_CONNECT);
-		qdf_status = sme_roam_connect(mac_handle,
-					      adapter->vdev_id, roam_profile,
-					      &roam_id);
-		if (QDF_IS_STATUS_ERROR(qdf_status))
-			status = qdf_status_to_os_return(qdf_status);
+		WIFI_POWER_EVENT_WAKELOCK_CONNECT);
+	hdd_nofl_info("%s(vdevid-%d): issuing sme_roam_connect ssid:%.*s req_bssid:" QDF_MAC_ADDR_FMT " hint_bssid:" QDF_MAC_ADDR_FMT " oper_freq:%u hint_freq:%u auth_type:%d uc:%d mc:%d",
+			adapter->dev->name, adapter->vdev_id,
+			(int)roam_profile->SSIDs.SSIDList->SSID.length,
+			roam_profile->SSIDs.SSIDList->SSID.ssId,
+			QDF_MAC_ADDR_REF(sta_ctx->requested_bssid.bytes),
+			QDF_MAC_ADDR_REF(roam_profile->bssid_hint.bytes),
+			oper_freq, oper_freq,
+			sta_ctx->conn_info.auth_type,
+			sta_ctx->conn_info.uc_encrypt_type,
+			sta_ctx->conn_info.mc_encrypt_type);
+	qdf_status = sme_roam_connect(mac_handle,
+			adapter->vdev_id, roam_profile,
+			&roam_id);
+	hdd_nofl_info("%s(vdevid-%d): sme_roam_connect returned qdf_status:%d roam_id:%u",
+			adapter->dev->name, adapter->vdev_id,
+			qdf_status, roam_id);
+	if (QDF_IS_STATUS_ERROR(qdf_status))
+		status = qdf_status_to_os_return(qdf_status);
 
 		if ((QDF_STATUS_SUCCESS != qdf_status) &&
 		    (QDF_STA_MODE == adapter->device_mode ||
@@ -20753,7 +20817,7 @@ static inline void hdd_dump_connect_req(struct hdd_adapter *adapter,
 {
 	uint32_t i;
 
-	hdd_nofl_debug("cfg80211_connect req for %s(vdevid-%d): mode %d freq %d SSID %.*s auth type %d WPA ver %d n_akm %d n_cipher %d grp_cipher %x mfp %d freq hint %d",
+	hdd_nofl_info("cfg80211_connect req for %s(vdevid-%d): mode %d freq %d SSID %.*s auth type %d WPA ver %d n_akm %d n_cipher %d grp_cipher %x mfp %d freq hint %d",
 		       ndev->name, adapter->vdev_id, adapter->device_mode,
 		       req->channel ? req->channel->center_freq : 0,
 		       (int)req->ssid_len, req->ssid, req->auth_type,
@@ -20762,17 +20826,20 @@ static inline void hdd_dump_connect_req(struct hdd_adapter *adapter,
 		       req->crypto.cipher_group, req->mfp,
 		       req->channel_hint ? req->channel_hint->center_freq : 0);
 	if (req->bssid)
-		hdd_nofl_debug("BSSID %pM", req->bssid);
+		hdd_nofl_info("BSSID "QDF_MAC_ADDR_FMT,
+			QDF_MAC_ADDR_REF(req->bssid));
 	if (req->bssid_hint)
-		hdd_nofl_debug("BSSID hint %pM", req->bssid_hint);
+		hdd_nofl_info("BSSID hint "QDF_MAC_ADDR_FMT,
+			QDF_MAC_ADDR_REF(req->bssid_hint));
 	if (req->prev_bssid)
-		hdd_nofl_debug("prev BSSID %pM", req->prev_bssid);
+		hdd_nofl_info("prev BSSID "QDF_MAC_ADDR_FMT,
+			QDF_MAC_ADDR_REF(req->prev_bssid));
 
 	for (i = 0; i < req->crypto.n_akm_suites; i++)
-		hdd_nofl_debug("akm[%d] = %x", i, req->crypto.akm_suites[i]);
+		hdd_nofl_info("akm[%d] = %x", i, req->crypto.akm_suites[i]);
 
 	for (i = 0; i < req->crypto.n_ciphers_pairwise; i++)
-		hdd_nofl_debug("cipher_pairwise[%d] = %x", i,
+		hdd_nofl_info("cipher_pairwise[%d] = %x", i,
 			       req->crypto.ciphers_pairwise[i]);
 }
 
@@ -20798,25 +20865,36 @@ static int __wlan_hdd_cfg80211_connect(struct wiphy *wiphy,
 #else
 	const u8 *bssid_hint = NULL;
 #endif
+	const u8 zero_mac[QDF_MAC_ADDR_SIZE] = {0};
 	struct hdd_adapter *adapter = WLAN_HDD_GET_PRIV_PTR(ndev);
 	struct hdd_context *hdd_ctx;
 
 	hdd_enter();
+
+	hdd_nofl_info("cfg80211_connect req for %s(vdevid-%d) ssid_len:%zu auth:%d privacy:%d bssid:" QDF_MAC_ADDR_FMT " hint:" QDF_MAC_ADDR_FMT,
+			ndev->name, adapter->vdev_id,
+			req->ssid_len, req->auth_type,
+			req->privacy ? 1 : 0,
+			QDF_MAC_ADDR_REF(req->bssid ? req->bssid : zero_mac),
+			QDF_MAC_ADDR_REF(bssid_hint ? bssid_hint : zero_mac));
 
 	if (QDF_GLOBAL_FTM_MODE == hdd_get_conparam()) {
 		hdd_err("Command not allowed in FTM mode");
 		return -EINVAL;
 	}
 
-	if (wlan_hdd_validate_vdev_id(adapter->vdev_id))
+	if (wlan_hdd_validate_vdev_id(adapter->vdev_id)) {
+		hdd_err("cfg80211_connect reject: invalid vdev_id %d",
+			adapter->vdev_id);
 		return -EINVAL;
+	}
 
 	qdf_mtrace(QDF_MODULE_ID_HDD, QDF_MODULE_ID_HDD,
-		   TRACE_CODE_HDD_CFG80211_CONNECT,
-		   adapter->vdev_id, adapter->device_mode);
+		TRACE_CODE_HDD_CFG80211_CONNECT,
+		adapter->vdev_id, adapter->device_mode);
 
 	if (adapter->device_mode != QDF_STA_MODE &&
-	    adapter->device_mode != QDF_P2P_CLIENT_MODE) {
+		adapter->device_mode != QDF_P2P_CLIENT_MODE) {
 		hdd_err("Device_mode %s(%d) is not supported",
 			qdf_opmode_str(adapter->device_mode),
 			adapter->device_mode);
@@ -20830,7 +20908,11 @@ static int __wlan_hdd_cfg80211_connect(struct wiphy *wiphy,
 	}
 
 	status = wlan_hdd_validate_context(hdd_ctx);
-	if (0 != status)
+	if (0 != status) {
+		hdd_err("cfg80211_connect reject: validate_context status %d",
+			status);
+		return status;
+	}
 		return status;
 
 	if (req->bssid)
@@ -20908,7 +20990,7 @@ static int __wlan_hdd_cfg80211_connect(struct wiphy *wiphy,
 	/*initialise security parameters */
 	status = wlan_hdd_cfg80211_set_privacy(adapter, req);
 	if (status < 0) {
-		hdd_err("Failed to set security params");
+		hdd_err("Failed to set security params, status %d", status);
 		return status;
 	}
 
@@ -23447,6 +23529,82 @@ int wlan_hdd_change_hw_mode_for_given_chnl(struct hdd_adapter *adapter,
 	return 0;
 }
 
+/**
+ * wlan_hdd_cfg80211_get_channel() - Report current operating channel
+ * @wiphy: wiphy handle
+ * @wdev: wireless_dev handle
+ * @chandef: output channel definition
+ *
+ * Required by nl80211 (NL80211_CMD_GET_INTERFACE) and wext (SIOCGIWFREQ)
+ * so that tools like aireplay-ng / mdk3 can determine the current channel.
+ *
+ * Return: 0 on success, -ENODATA if no channel is set.
+ */
+static int wlan_hdd_cfg80211_get_channel(struct wiphy *wiphy,
+		struct wireless_dev *wdev,
+		struct cfg80211_chan_def *chandef)
+{
+	struct hdd_adapter *adapter;
+	struct hdd_station_ctx *sta_ctx;
+	struct ieee80211_channel *chan;
+	struct hdd_adapter *sta_adapter;
+	struct hdd_adapter *sap_adapter;
+	struct hdd_context *hdd_ctx;
+	uint32_t freq;
+
+	if (!wiphy || !wdev || !wdev->netdev || !chandef)
+		return -EINVAL;
+
+	adapter = WLAN_HDD_GET_PRIV_PTR(wdev->netdev);
+	if (!adapter)
+		return -ENODATA;
+
+	hdd_ctx = WLAN_HDD_GET_CTX(adapter);
+
+	/* Primary source: adapter->mon_chan_freq (set by both boot-time
+	 * monitor mode and cfg80211 set_monitor_channel).
+	 */
+	freq = adapter->mon_chan_freq;
+
+	/* Fallback: find active STA or SAP adapter to get channel.
+	 * Do not read sta_ctx from the union of a monitor adapter directly.
+	 */
+	if (!freq) {
+		/* Try STA adapter first */
+		sta_adapter = hdd_get_adapter(hdd_ctx, QDF_STA_MODE);
+		if (sta_adapter) {
+			sta_ctx = WLAN_HDD_GET_STATION_CTX_PTR(sta_adapter);
+			if (sta_ctx && hdd_conn_is_connected(sta_ctx))
+				freq = sta_ctx->ch_info.freq;
+		}
+
+		/* Try SAP adapter if STA doesn't have a channel */
+		if (!freq) {
+			sap_adapter = hdd_get_adapter(hdd_ctx, QDF_SAP_MODE);
+			if (sap_adapter &&
+			    test_bit(SOFTAP_BSS_STARTED, &sap_adapter->event_flags))
+				freq = WLAN_HDD_GET_AP_CTX_PTR(sap_adapter)->operating_chan_freq;
+		}
+	}
+
+	if (!freq)
+		return -ENODATA;
+
+	chan = ieee80211_get_channel(wiphy, freq);
+	if (!chan)
+		return -ENODATA;
+
+	/*
+	 * Report a 20 MHz (no-HT) channel definition.  The driver does not
+	 * track center_freq1 for the monitor bandwidth, so advertising a
+	 * 40/80/160 MHz width here would pair it with a bogus center
+	 * frequency and make cfg80211_chandef_valid() fail.
+	 */
+	cfg80211_chandef_create(chandef, chan, NL80211_CHAN_NO_HT);
+
+	return 0;
+}
+
 #ifdef FEATURE_MONITOR_MODE_SUPPORT
 /**
  * wlan_hdd_cfg80211_set_mon_ch() - Set monitor mode capture channel
@@ -23588,6 +23746,9 @@ static int __wlan_hdd_cfg80211_set_mon_ch(struct wiphy *wiphy,
 		adapter->monitor_mode_vdev_up_in_progress = false;
 		return qdf_status_to_os_return(status);
 	}
+
+	adapter->mon_chan_freq = chandef->chan->center_freq;
+	adapter->mon_bandwidth = ch_width;
 
 	hdd_exit();
 
@@ -24398,7 +24559,8 @@ static struct cfg80211_ops wlan_hdd_cfg80211_ops = {
 	.channel_switch = wlan_hdd_cfg80211_channel_switch,
 #endif
 #ifdef FEATURE_MONITOR_MODE_SUPPORT
-	.set_monitor_channel = wlan_hdd_cfg80211_set_mon_ch,
+.set_monitor_channel = wlan_hdd_cfg80211_set_mon_ch,
+.get_channel = wlan_hdd_cfg80211_get_channel,
 #endif
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 5, 0)) || \
 	defined(CFG80211_ABORT_SCAN)

@@ -163,11 +163,32 @@ uint32_t ol_tx_get_total_free_desc(struct ol_txrx_pdev_t *pdev)
  */
 void ol_tx_register_flow_control(struct ol_txrx_pdev_t *pdev)
 {
+	uint8_t mgmt_over_wmi;
+
+	if (!pdev)
+		return;
+
 	qdf_spinlock_create(&pdev->tx_desc.flow_pool_list_lock);
 	TAILQ_INIT(&pdev->tx_desc.flow_pool_list);
 
-	if (!ol_tx_get_is_mgmt_over_wmi_enabled())
-		ol_tx_register_global_mgmt_pool(pdev);
+	mgmt_over_wmi = ol_tx_get_is_mgmt_over_wmi_enabled();
+	ol_txrx_info("flowctl init: is_mgmt_over_wmi_enabled=%u", mgmt_over_wmi);
+
+	/*
+	 * FORCE REGISTER GLOBAL MGMT POOL
+	 * Keep a global mgmt pool even when mgmt-over-WMI is enabled so the
+	 * legacy cdp_mgmt_send_ext fallback can still allocate descriptors during frame injection.
+	 */
+	ol_tx_register_global_mgmt_pool(pdev);
+
+	ol_txrx_info("flowctl init: global mgmt pool ptr=%pK", pdev->mgmt_pool);
+	if (pdev->mgmt_pool) {
+		ol_txrx_info("flowctl init: global mgmt pool size=%u avail=%u",
+			     pdev->mgmt_pool->flow_pool_size,
+			     pdev->mgmt_pool->avail_desc);
+	} else {
+		ol_txrx_err("flowctl init: failed to initialize global mgmt pool!");
+	}
 }
 
 /**
@@ -182,8 +203,7 @@ void ol_tx_deregister_flow_control(struct ol_txrx_pdev_t *pdev)
 	struct ol_tx_flow_pool_t *pool = NULL;
 	struct cdp_soc_t *soc;
 
-	if (!ol_tx_get_is_mgmt_over_wmi_enabled())
-		ol_tx_deregister_global_mgmt_pool(pdev);
+	ol_tx_deregister_global_mgmt_pool(pdev);
 
 	soc = cds_get_context(QDF_MODULE_ID_SOC);
 

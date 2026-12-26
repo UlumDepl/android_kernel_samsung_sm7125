@@ -1,6 +1,8 @@
 /*
  * Copyright (c) 2013-2021 The Linux Foundation. All rights reserved.
  * Copyright (c) 2021-2022 Qualcomm Innovation Center, Inc. All rights reserved.
+	struct del_bss_resp resp;
+	struct del_bss_resp resp;
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -4678,10 +4680,19 @@ QDF_STATUS wma_mon_mlme_vdev_stop_send(struct vdev_mlme_obj *vdev_mlme,
 		WMA_LOGE("%s: Failed to send vdev stop cmd: vdev %d",
 			 __func__, vdev_id);
 
+	/*
+	 * The VDEV MLME state machine consumes WLAN_VDEV_SM_EV_DOWN_COMPLETE
+	 * synchronously within wlan_vdev_mlme_sm_deliver_evt() and never takes
+	 * ownership of the event data pointer, so a stack-delivered resp is
+	 * safe and cannot leak.  The event must always be delivered - even when
+	 * the firmware down command failed - otherwise the VDEV state machine
+	 * waits for DOWN_COMPLETE forever and hangs.
+	 */
+	resp.vdev_id = vdev_id;
+	resp.status = QDF_STATUS_SUCCESS;
 	wlan_vdev_mlme_sm_deliver_evt(vdev_mlme->vdev,
 				      WLAN_VDEV_SM_EV_MLME_DOWN_REQ,
-				      0,
-				      NULL);
+				      sizeof(resp), &resp);
 
 	return status;
 }
@@ -4705,10 +4716,19 @@ QDF_STATUS wma_mon_mlme_vdev_down_send(struct vdev_mlme_obj *vdev_mlme,
 		WMA_LOGE("%s: Failed to send vdev down cmd: vdev %d",
 			 __func__, vdev_id);
 
+	/*
+	 * The VDEV MLME state machine consumes WLAN_VDEV_SM_EV_DOWN_COMPLETE
+	 * synchronously within wlan_vdev_mlme_sm_deliver_evt() and never takes
+	 * ownership of the event data pointer, so a stack-delivered resp is
+	 * safe and cannot leak.  The event must always be delivered - even when
+	 * the firmware down command failed - otherwise the VDEV state machine
+	 * waits for DOWN_COMPLETE forever and hangs.
+	 */
+	resp.vdev_id = vdev_id;
+	resp.status = QDF_STATUS_SUCCESS;
 	wlan_vdev_mlme_sm_deliver_evt(vdev_mlme->vdev,
 				      WLAN_VDEV_SM_EV_DOWN_COMPLETE,
-				      0,
-				      NULL);
+				      sizeof(resp), &resp);
 
 	return status;
 }

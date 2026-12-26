@@ -1,20 +1,60 @@
 /*
  * Copyright (c) 2013-2020 The Linux Foundation. All rights reserved.
  *
+#include "wma_frame_inject.h"
+#include "wma_frame_inject.h"
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
  * above copyright notice and this permission notice appear in all
  * copies.
  *
+	if (WMA_IS_INJECTION_DESC_ID(desc_id)) {
+		uint32_t mapped_status;
+
+		mapped_status = status ?
+			WMI_MGMT_TX_COMP_TYPE_DISCARD :
+			WMI_MGMT_TX_COMP_TYPE_COMPLETE_OK;
+
+		WMA_LOGI("MGMT TX completion (legacy injection): desc_id=%u raw_status=%d mapped_status=%u",
+			 desc_id, status, mapped_status);
+		wma_handle_injection_fw_response(wma_handle, desc_id,
+						 mapped_status);
+		qdf_nbuf_free(netbuf);
+		return;
+	}
+
  * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL
+	if (WMA_IS_INJECTION_DESC_ID(desc_id)) {
+		uint32_t mapped_status;
+
+		mapped_status = status ?
+			WMI_MGMT_TX_COMP_TYPE_DISCARD :
+	if (WMA_IS_INJECTION_DESC_ID(QDF_NBUF_CB_MGMT_TXRX_DESC_ID(netbuf)))
+		return;
+
+			WMI_MGMT_TX_COMP_TYPE_COMPLETE_OK;
+
+		WMA_LOGI("MGMT TX completion (legacy injection): desc_id=%u raw_status=%d mapped_status=%u",
+			 desc_id, status, mapped_status);
+		wma_handle_injection_fw_response(wma_handle, desc_id,
+						 mapped_status);
+		qdf_nbuf_free(netbuf);
+		return;
+	}
+
  * WARRANTIES WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED
  * WARRANTIES OF MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE
  * AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL
  * DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR
  * PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER
  * TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
+	if (WMA_IS_INJECTION_DESC_ID(QDF_NBUF_CB_MGMT_TXRX_DESC_ID(netbuf)))
+		return;
+
  * PERFORMANCE OF THIS SOFTWARE.
  */
+
+#include "wma_frame_inject.h"
 
 /**
  *  DOC:    wma_data.c
@@ -948,9 +988,24 @@ void
 wma_data_tx_ack_comp_hdlr(void *wma_context, qdf_nbuf_t netbuf, int32_t status)
 {
 	tp_wma_handle wma_handle = (tp_wma_handle) wma_context;
+	uint32_t desc_id;
+	uint32_t mapped_status;
 
 	if (!wma_handle) {
 		WMA_LOGE("%s: Invalid WMA Handle", __func__);
+		return;
+	}
+
+	/* Handle injection frame TX completion */
+	if (WMA_IS_INJECTION_DESC_ID(QDF_NBUF_CB_MGMT_TXRX_DESC_ID(netbuf))) {
+		desc_id = QDF_NBUF_CB_MGMT_TXRX_DESC_ID(netbuf);
+		mapped_status = status ?
+			WMI_MGMT_TX_COMP_TYPE_DISCARD :
+			WMI_MGMT_TX_COMP_TYPE_COMPLETE_OK;
+		WMA_LOGI("MGMT TX completion (legacy injection): desc_id=%u raw_status=%d mapped_status=%u",
+			 desc_id, status, mapped_status);
+		wma_handle_injection_fw_response(wma_handle, desc_id, mapped_status);
+		qdf_nbuf_free(netbuf);
 		return;
 	}
 

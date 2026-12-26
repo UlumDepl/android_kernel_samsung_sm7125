@@ -1,12 +1,27 @@
 /*
  * Copyright (c) 2017-2020 The Linux Foundation. All rights reserved.
  *
+int hdd_disable_monitor_mode(struct net_device *dev);
+int hdd_disable_monitor_mode(struct net_device *dev);
+int hdd_disable_monitor_mode(struct net_device *dev);
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
  * above copyright notice and this permission notice appear in all
  * copies.
+static inline int hdd_disable_monitor_mode(struct net_device *dev)
+{
+	return 0;
+}
  *
+static inline int hdd_disable_monitor_mode(struct net_device *dev)
+{
+	return 0;
+}
  * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL
+static inline int hdd_disable_monitor_mode(struct net_device *dev)
+{
+	return 0;
+}
  * WARRANTIES WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED
  * WARRANTIES OF MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE
  * AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL

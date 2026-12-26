@@ -1,6 +1,7 @@
 ifeq ($(CONFIG_CNSS_QCA6290), y)
 	ifeq ($(CONFIG_CNSS_EMULATION), y)
 		CONFIG_QCA_WIFI_NAPIER_EMULATION := y
+DEVELOPER_DISABLE_BUILD_TIMESTAMP := y
 	endif
 	CONFIG_LITHIUM := y
 	CONFIG_QCA6290_11AX := y
@@ -481,19 +482,23 @@ ifneq ($(TARGET_BUILD_VARIANT),user)
 	else
 		CONFIG_FEATURE_PKTLOG := y
 	endif
-	CONFIG_WLAN_DEBUG_CRASH_INJECT := y
+	CONFIG_WLAN_DEBUG_CRASH_INJECT := n
 endif
 
 #Enable WLAN/Power debugfs feature only if debug_fs is enabled
 ifeq ($(CONFIG_DEBUG_FS), y)
        # Flag to enable debugfs. Depends on CONFIG_DEBUG_FS in kernel
        # configuration.
+CONFIG_FEATURE_FRAME_INJECTION_SUPPORT := y
        CONFIG_WLAN_DEBUGFS := y
 
        # Flag to enable streamfs. Depends on CONFIG_DEBUG_FS and
        # CONFIG_RELAY in kernel configuration.
 ifeq ($(CONFIG_RELAY), y)
        CONFIG_WLAN_STREAMFS := y
+#Flag to enable hdd memory dump feature
+CONFIG_FEATURE_MEMDUMP_ENABLE := y
+
 endif
 endif
 

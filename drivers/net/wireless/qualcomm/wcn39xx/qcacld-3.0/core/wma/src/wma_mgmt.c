@@ -16,6 +16,8 @@
  * PERFORMANCE OF THIS SOFTWARE.
  */
 
+#include "wma_frame_inject.h"
+
 /**
  *  DOC:  wma_mgmt.c
  *
@@ -2607,6 +2609,24 @@ static int wma_process_mgmt_tx_completion(tp_wma_handle wma_handle,
 		return -EINVAL;
 	}
 
+	/* Handle injection frame TX completion */
+	if (WMA_IS_INJECTION_DESC_ID(desc_id)) {
+		uint32_t norm_status = status;
+
+		if (status >= WMI_MGMT_TX_COMP_TYPE_MAX) {
+			static bool inj_ext_status_logged;
+
+			if (!inj_ext_status_logged) {
+				wma_info("Injection: FW extended mgmt tx status 0x%x outside defined range 0-%u, treating as drop",
+					status, WMI_MGMT_TX_COMP_TYPE_MAX - 1);
+				inj_ext_status_logged = true;
+			}
+			norm_status = WMI_MGMT_TX_COMP_TYPE_DISCARD;
+		}
+		wma_handle_injection_fw_response(wma_handle, desc_id, norm_status);
+		return 0;
+	}
+
 	wma_debug("status: %s wmi_desc_id: %d",
 		  wma_get_status_str(status), desc_id);
 
@@ -2617,10 +2637,13 @@ static int wma_process_mgmt_tx_completion(tp_wma_handle wma_handle,
 	}
 
 	buf = mgmt_txrx_get_nbuf(pdev, desc_id);
+	if (!buf) {
+		WMA_LOGE("%s: no mgmt desc for id %u status %u", __func__,
+			 desc_id, status);
+		return -EINVAL;
+	}
 
-
-	if (buf)
-		wma_mgmt_unmap_buf(wma_handle, buf);
+	wma_mgmt_unmap_buf(wma_handle, buf);
 
 #if !defined(REMOVE_PKT_LOG)
 	vdev_id = mgmt_txrx_get_vdev_id(pdev, desc_id);

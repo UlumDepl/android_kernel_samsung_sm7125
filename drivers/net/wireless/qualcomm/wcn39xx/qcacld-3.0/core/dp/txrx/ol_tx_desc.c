@@ -344,10 +344,35 @@ ol_tx_desc_alloc_wrapper(struct ol_txrx_pdev_t *pdev,
 			 struct ol_txrx_vdev_t *vdev,
 			 struct ol_txrx_msdu_info_t *msdu_info)
 {
-	if (qdf_unlikely(msdu_info->htt.info.frame_type == htt_pkt_type_mgmt))
-		return ol_tx_desc_alloc(pdev, vdev, pdev->mgmt_pool);
-	else
+	struct ol_tx_desc_t *tx_desc = NULL;
+
+	/* 1. Detect management frame or packet injection */
+	if (qdf_unlikely(msdu_info && msdu_info->htt.info.frame_type == htt_pkt_type_mgmt)) {
+		/* Try allocating via primary mgmt_pool first */
+		if (pdev && pdev->mgmt_pool) {
+			tx_desc = ol_tx_desc_alloc(pdev, vdev, pdev->mgmt_pool);
+			if (tx_desc)
+				return tx_desc;
+		}
+
+		/* 
+		 * FALLBACK FIX
+		 * If mgmt_pool is NULL or exhausted during deauth injection,
+		 * fallback to standard vdev->pool as a safety backup.
+		 * This PREVENTS NULL return values that trigger Kernel Panic / Reboots!
+		 */
+		if (vdev && vdev->pool) {
+			return ol_tx_desc_alloc(pdev, vdev, vdev->pool);
+		}
+
+		return NULL;
+	}
+
+	/* Regular data frames (non-management) */
+	if (vdev && vdev->pool)
 		return ol_tx_desc_alloc(pdev, vdev, vdev->pool);
+
+	return NULL;
 }
 #else
 struct ol_tx_desc_t *
@@ -355,7 +380,10 @@ ol_tx_desc_alloc_wrapper(struct ol_txrx_pdev_t *pdev,
 			 struct ol_txrx_vdev_t *vdev,
 			 struct ol_txrx_msdu_info_t *msdu_info)
 {
-	return ol_tx_desc_alloc(pdev, vdev, vdev->pool);
+	if (vdev && vdev->pool)
+		return ol_tx_desc_alloc(pdev, vdev, vdev->pool);
+
+	return NULL;
 }
 #endif
 #endif

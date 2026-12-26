@@ -1,6 +1,30 @@
 /*
  * Copyright (c) 2012-2020 The Linux Foundation. All rights reserved.
  *
+		if (session_entry->bssType == eSIR_MONITOR_MODE) {
+			struct scheduler_msg message = {0};
+			message.type = eWNI_SME_MONITOR_MODE_VDEV_UP;
+			message.bodyval = session_entry->vdev_id;
+			if (QDF_STATUS_SUCCESS != scheduler_post_message(QDF_MODULE_ID_PE, QDF_MODULE_ID_SME, QDF_MODULE_ID_SME, &message)) {
+				pe_err("Failed to post message monitor mode vdev up");
+			}
+		}
+		if (session_entry->bssType == eSIR_MONITOR_MODE) {
+			struct scheduler_msg message = {0};
+			message.type = eWNI_SME_MONITOR_MODE_VDEV_UP;
+			message.bodyval = session_entry->vdev_id;
+			if (QDF_STATUS_SUCCESS != scheduler_post_message(QDF_MODULE_ID_PE, QDF_MODULE_ID_SME, QDF_MODULE_ID_SME, &message)) {
+				pe_err("Failed to post message monitor mode vdev up");
+			}
+		}
+		if (session_entry->bssType == eSIR_MONITOR_MODE) {
+			struct scheduler_msg message = {0};
+			message.type = eWNI_SME_MONITOR_MODE_VDEV_UP;
+			message.bodyval = session_entry->vdev_id;
+			if (QDF_STATUS_SUCCESS != scheduler_post_message(QDF_MODULE_ID_PE, QDF_MODULE_ID_SME, QDF_MODULE_ID_SME, &message)) {
+				pe_err("Failed to post message monitor mode vdev up");
+			}
+		}
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
  * above copyright notice and this permission notice appear in all

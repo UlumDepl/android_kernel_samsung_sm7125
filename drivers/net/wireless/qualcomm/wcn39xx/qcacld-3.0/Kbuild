@@ -46,6 +46,8 @@ $(warning "Overriding WLAN config with: $(shell cat $(WLAN_CFG_OVERRIDE_FILE))")
 endif
 
 include $(WLAN_ROOT)/configs/$(CONFIG_QCA_CLD_WLAN_PROFILE)_defconfig
+CONFIG_FEATURE_MONITOR_MODE_SUPPORT := y
+CONFIG_FEATURE_FRAME_INJECTION_SUPPORT := y
 
 ############ UAPI ############
 UAPI_DIR :=	uapi
@@ -221,6 +223,16 @@ endif
 
 ifeq ($(CONFIG_FEATURE_STATION_INFO), y)
 HDD_OBJS += $(HDD_SRC_DIR)/wlan_hdd_station_info.o
+endif
+
+ifeq ($(CONFIG_FEATURE_FRAME_INJECTION_SUPPORT), y)
+HDD_OBJS += $(HDD_SRC_DIR)/wlan_hdd_frame_inject.o
+HDD_OBJS += $(HDD_SRC_DIR)/wlan_hdd_frame_validate.o
+HDD_OBJS += $(HDD_SRC_DIR)/wlan_hdd_inject_security.o
+HDD_OBJS += $(HDD_SRC_DIR)/wlan_hdd_frame_inject_debug.o
+ifeq ($(CONFIG_WLAN_UNIT_TEST), y)
+HDD_OBJS += $(HDD_SRC_DIR)/wlan_hdd_frame_validate_test.o
+endif
 endif
 
 ifeq ($(CONFIG_FEATURE_TX_POWER), y)
@@ -1925,6 +1937,10 @@ WMA_OBJS :=	$(WMA_SRC_DIR)/wma_main.o \
 		$(WMA_SRC_DIR)/wlan_qct_wma_legacy.o\
 		$(WMA_NDP_OBJS)
 
+ifeq ($(CONFIG_FEATURE_FRAME_INJECTION_SUPPORT), y)
+WMA_OBJS += $(WMA_SRC_DIR)/wma_frame_inject.o
+endif
+
 #######DIRECT_BUFFER_RX#########
 ifeq ($(CONFIG_DIRECT_BUF_RX_ENABLE), y)
 DBR_DIR = $(WLAN_COMMON_ROOT)/target_if/direct_buf_rx
@@ -2335,11 +2351,22 @@ cppflags-$(CONFIG_PLD_SDIO_CNSS2) += -DCONFIG_PLD_SDIO_CNSS2
 cppflags-$(CONFIG_WLAN_RECORD_RX_PADDR) += -DHIF_RECORD_RX_PADDR
 cppflags-$(CONFIG_FEATURE_WLAN_TIME_SYNC_FTM) += -DFEATURE_WLAN_TIME_SYNC_FTM
 
+# Frame injection requires monitor mode. Force it on ahead of the
+# monitor-mode cppflag block so -DDISABLE_MON_CONFIG is not wrongly added
+# when the selected defconfig does not enable monitor mode yet.
+ifeq ($(CONFIG_FEATURE_FRAME_INJECTION_SUPPORT), y)
+CONFIG_FEATURE_MONITOR_MODE_SUPPORT := y
+endif
+
 #For both legacy and lithium chip's monitor mode config
 ifeq ($(CONFIG_FEATURE_MONITOR_MODE_SUPPORT), y)
 cppflags-y += -DFEATURE_MONITOR_MODE_SUPPORT
 else
 cppflags-y += -DDISABLE_MON_CONFIG
+endif
+
+ifeq ($(CONFIG_FEATURE_FRAME_INJECTION_SUPPORT), y)
+cppflags-y += -DFEATURE_FRAME_INJECTION_SUPPORT
 endif
 
 #Enable NL80211 test mode

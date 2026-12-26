@@ -1,18 +1,87 @@
 /*
  * Copyright (c) 2012-2020 The Linux Foundation. All rights reserved.
  *
+enum lim_public_action_code {
+	LIM_PUBLIC_ACTION_FILS_DISCOVERY = 34,
+};
+
+enum lim_public_action_code {
+	LIM_PUBLIC_ACTION_FILS_DISCOVERY = 34,
+};
+
+enum lim_public_action_code {
+	LIM_PUBLIC_ACTION_FILS_DISCOVERY = 34,
+					WMA_GET_RX_FREQ(rx_pkt_info), session,
+						WMA_GET_RX_RSSI_NORMALIZED(
+						rx_pkt_info), RXMGMT_FLAG_NONE);
+				break;
+		case LIM_PUBLIC_ACTION_FILS_DISCOVERY:
+			if (LIM_IS_STA_ROLE(session) ||
+			    LIM_IS_AP_ROLE(session)) {
+				/* FILS discovery frames are not expected in STA/AP mode. */
+				pe_err_rl("Do not forward FILS discovery in AP/STA mode");
+				break;
+			}
+			lim_send_sme_mgmt_frame_ind(mac_ctx,
+					mac_hdr->fc.subType,
+					(uint8_t *)mac_hdr,
+					frame_len + sizeof(tSirMacMgmtHdr),
+					session->smeSessionId,
+};
+
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
+					WMA_GET_RX_FREQ(rx_pkt_info), session,
+						WMA_GET_RX_RSSI_NORMALIZED(
+	struct wlan_objmgr_vdev *vdev;
+	enum QDF_OPMODE mode;
+	uint8_t pdev_id;
+						rx_pkt_info), RXMGMT_FLAG_NONE);
+				break;
+		case LIM_PUBLIC_ACTION_FILS_DISCOVERY:
+			if (LIM_IS_STA_ROLE(session) ||
+			    LIM_IS_AP_ROLE(session)) {
+				/* FILS discovery frames are not expected in STA/AP mode. */
+				pe_err_rl("Do not forward FILS discovery in AP/STA mode");
+				break;
+			}
+			lim_send_sme_mgmt_frame_ind(mac_ctx,
+					mac_hdr->fc.subType,
+					(uint8_t *)mac_hdr,
+					frame_len + sizeof(tSirMacMgmtHdr),
+					session->smeSessionId,
  * above copyright notice and this permission notice appear in all
  * copies.
  *
  * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL
+					WMA_GET_RX_FREQ(rx_pkt_info), session,
+						WMA_GET_RX_RSSI_NORMALIZED(
+	struct wlan_objmgr_vdev *vdev;
+	enum QDF_OPMODE mode;
+	uint8_t pdev_id;
+						rx_pkt_info), RXMGMT_FLAG_NONE);
+				break;
+		case LIM_PUBLIC_ACTION_FILS_DISCOVERY:
+			if (LIM_IS_STA_ROLE(session) ||
+			    LIM_IS_AP_ROLE(session)) {
+				/* FILS discovery frames are not expected in STA/AP mode. */
+				pe_err_rl("Do not forward FILS discovery in AP/STA mode");
+				break;
+			}
+			lim_send_sme_mgmt_frame_ind(mac_ctx,
+					mac_hdr->fc.subType,
+					(uint8_t *)mac_hdr,
+					frame_len + sizeof(tSirMacMgmtHdr),
+					session->smeSessionId,
  * WARRANTIES WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED
  * WARRANTIES OF MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE
  * AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL
  * DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR
  * PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER
  * TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
+	struct wlan_objmgr_vdev *vdev;
+	enum QDF_OPMODE mode;
+	uint8_t pdev_id;
  * PERFORMANCE OF THIS SOFTWARE.
  */
 
@@ -1842,13 +1911,91 @@ void lim_process_action_frame(struct mac_context *mac_ctx,
 				break;
 
 			case QOS_MAP_CONFIGURE:
+					WMA_GET_RX_FREQ(pBd), NULL,
+						WMA_GET_RX_RSSI_NORMALIZED(pBd),
+						RXMGMT_FLAG_NONE);
+				break;
+		case LIM_PUBLIC_ACTION_FILS_DISCOVERY:
+			pdev_id = wlan_objmgr_pdev_get_pdev_id(mac->pdev);
+			vdev = wlan_objmgr_get_vdev_by_macaddr_from_psoc(
+					mac->psoc, pdev_id, mac_hdr->bssId,
+					WLAN_LEGACY_MAC_ID);
+			if (!vdev)
+				vdev = wlan_objmgr_get_vdev_by_id_from_psoc(
+						mac->psoc, 0, WLAN_LEGACY_MAC_ID);
+			if (vdev) {
+				mode = wlan_vdev_mlme_get_opmode(vdev);
+				wlan_objmgr_vdev_release_ref(vdev,
+						WLAN_LEGACY_MAC_ID);
+				if (mode == QDF_STA_MODE ||
+				    mode == QDF_SAP_MODE) {
+					pe_err_rl("Do not forward FILS discovery in AP/STA mode with no session");
+					break;
+				}
+			}
+			lim_send_sme_mgmt_frame_ind(mac,
+					mac_hdr->fc.subType,
+					(uint8_t *)mac_hdr,
+					frame_len + sizeof(tSirMacMgmtHdr), 0,
+					WMA_GET_RX_FREQ(pBd), NULL,
+						WMA_GET_RX_RSSI_NORMALIZED(pBd),
+						RXMGMT_FLAG_NONE);
+				break;
+		case LIM_PUBLIC_ACTION_FILS_DISCOVERY:
+			pdev_id = wlan_objmgr_pdev_get_pdev_id(mac->pdev);
+			vdev = wlan_objmgr_get_vdev_by_macaddr_from_psoc(
+					mac->psoc, pdev_id, mac_hdr->bssId,
+					WLAN_LEGACY_MAC_ID);
+			if (!vdev)
+				vdev = wlan_objmgr_get_vdev_by_id_from_psoc(
+						mac->psoc, 0, WLAN_LEGACY_MAC_ID);
+			if (vdev) {
+				mode = wlan_vdev_mlme_get_opmode(vdev);
+				wlan_objmgr_vdev_release_ref(vdev,
+						WLAN_LEGACY_MAC_ID);
+				if (mode == QDF_STA_MODE ||
+				    mode == QDF_SAP_MODE) {
+					pe_err_rl("Do not forward FILS discovery in AP/STA mode with no session");
+					break;
+				}
+			}
+			lim_send_sme_mgmt_frame_ind(mac,
+					mac_hdr->fc.subType,
+					(uint8_t *)mac_hdr,
+					frame_len + sizeof(tSirMacMgmtHdr), 0,
+					WMA_GET_RX_FREQ(pBd), NULL,
+						WMA_GET_RX_RSSI_NORMALIZED(pBd),
+						RXMGMT_FLAG_NONE);
+				break;
+		case LIM_PUBLIC_ACTION_FILS_DISCOVERY:
+			pdev_id = wlan_objmgr_pdev_get_pdev_id(mac->pdev);
+			vdev = wlan_objmgr_get_vdev_by_macaddr_from_psoc(
+					mac->psoc, pdev_id, mac_hdr->bssId,
+					WLAN_LEGACY_MAC_ID);
+			if (!vdev)
+				vdev = wlan_objmgr_get_vdev_by_id_from_psoc(
+						mac->psoc, 0, WLAN_LEGACY_MAC_ID);
+			if (vdev) {
+				mode = wlan_vdev_mlme_get_opmode(vdev);
+				wlan_objmgr_vdev_release_ref(vdev,
+						WLAN_LEGACY_MAC_ID);
+				if (mode == QDF_STA_MODE ||
+				    mode == QDF_SAP_MODE) {
+					pe_err_rl("Do not forward FILS discovery in AP/STA mode with no session");
+					break;
+				}
+			}
+			lim_send_sme_mgmt_frame_ind(mac,
+					mac_hdr->fc.subType,
+					(uint8_t *)mac_hdr,
+					frame_len + sizeof(tSirMacMgmtHdr), 0,
 				__lim_process_qos_map_configure_frame(mac_ctx,
 						(uint8_t *)rx_pkt_info,
 						session);
 				break;
 			default:
 				pe_warn("Qos action: %d not handled",
-					action_hdr->actionID);
+			       action_hdr->actionID);
 				break;
 			}
 			break;

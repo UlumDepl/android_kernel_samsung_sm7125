@@ -1,18 +1,25 @@
 /*
  * Copyright (c) 2012-2020 The Linux Foundation. All rights reserved.
  *
+#include <linux/cred.h>
+#include <linux/uidgid.h>
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
  * above copyright notice and this permission notice appear in all
  * copies.
  *
  * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL
+#include "wma_frame_inject.h"
  * WARRANTIES WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED
  * WARRANTIES OF MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE
  * AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL
  * DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR
  * PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER
  * TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
+#ifdef FEATURE_FRAME_INJECTION_SUPPORT
+#include "wlan_hdd_frame_inject.h"
+#include "wlan_hdd_frame_inject_debug.h"
+#endif
  * PERFORMANCE OF THIS SOFTWARE.
  */
 
@@ -304,13 +311,33 @@ static qdf_wake_lock_t wlan_wake_lock;
 #define HDD_FW_VER_SIID(tgt_fw_ver)           ((tgt_fw_ver & 0xf00000) >> 20)
 #define HDD_FW_VER_CRM_ID(tgt_fw_ver)         (tgt_fw_ver & 0x7fff)
 #define HDD_FW_VER_SUB_ID(tgt_fw_ver_ext) \
-((tgt_fw_ver_ext & 0xf0000000) >> 28)
+(((tgt_fw_ver_ext & 0x1c00) >> 6) | ((tgt_fw_ver_ext & 0xf0000000) >> 28))
 #define HDD_FW_VER_REL_ID(tgt_fw_ver_ext) \
 ((tgt_fw_ver_ext &  0xf800000) >> 23)
 
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(3, 11, 0))
 static const struct wiphy_wowlan_support wowlan_support_reg_init = {
 	.flags = WIPHY_WOWLAN_ANY |
+	/*
+	 * Some Android daemons repeatedly issue ifup while monitor mode is
+	 * active. Treat monitor open as idempotent once the interface is already
+	 * opened to avoid re-creating monitor sessions.
+	 */
+	if (hdd_get_conparam() == QDF_GLOBAL_MONITOR_MODE &&
+	    test_bit(DEVICE_IFACE_OPENED, &adapter->event_flags)) {
+		/*
+		 * Keep duplicate monitor ifup idempotent, but re-assert carrier
+		 * and queues so userspace does not observe ENETDOWN after daemon
+		 * races.
+		 */
+		wlan_hdd_netif_queue_control(adapter,
+					     WLAN_START_ALL_NETIF_QUEUE_N_CARRIER,
+					     WLAN_CONTROL_PATH);
+		hdd_warn_rl("Ignoring duplicate monitor ifup from %s (queues/carrier forced up)",
+			    current->comm);
+		return 0;
+	}
+
 		 WIPHY_WOWLAN_MAGIC_PKT |
 		 WIPHY_WOWLAN_DISCONNECT |
 		 WIPHY_WOWLAN_SUPPORTS_GTK_REKEY |
@@ -2653,13 +2680,12 @@ static int __hdd_mon_open(struct net_device *dev)
 			ret = hdd_start_adapter(adapter);
 			if (ret) {
 				hdd_err("Failed to start adapter :%d",
-						adapter->device_mode);
+					adapter->device_mode);
 				return ret;
 			}
 			hdd_err("hdd_start_adapters() successful !");
 		}
 		hdd_mon_turn_off_ps_and_wow(hdd_ctx);
-		set_bit(DEVICE_IFACE_OPENED, &adapter->event_flags);
 	}
 
 	ret = hdd_set_mon_rx_cb(dev);
@@ -2667,32 +2693,69 @@ static int __hdd_mon_open(struct net_device *dev)
 	if (!ret)
 		ret = hdd_enable_monitor_mode(dev);
 
-	if (!ret) {
-		hdd_set_current_throughput_level(hdd_ctx,
-						 PLD_BUS_WIDTH_VERY_HIGH);
-		pld_request_bus_bandwidth(hdd_ctx->parent_dev,
-					  PLD_BUS_WIDTH_VERY_HIGH);
-	}
+	if (ret)
+		return ret;
 
-	return ret;
+	set_bit(DEVICE_IFACE_OPENED, &adapter->event_flags);
+
+	/*
+	 * Monitor interface still needs carrier/tx queues marked up, otherwise
+	 * userspace injection tools fail with ENETDOWN even though mode switch
+	 * succeeded.
+	 */
+	wlan_hdd_netif_queue_control(adapter,
+				     WLAN_START_ALL_NETIF_QUEUE_N_CARRIER,
+				     WLAN_CONTROL_PATH);
+	hdd_warn_rl("monitor open complete: if=%s carrier=%u running=%u pause_map=0x%x",
+		    dev->name, netif_carrier_ok(dev) ? 1 : 0,
+		    netif_running(dev) ? 1 : 0, adapter->pause_map);
+
+	hdd_set_current_throughput_level(hdd_ctx,
+						 PLD_BUS_WIDTH_VERY_HIGH);
+	pld_request_bus_bandwidth(hdd_ctx->parent_dev,
+				  PLD_BUS_WIDTH_VERY_HIGH);
+
+	return 0;
 }
 
 /**
  * hdd_mon_open() - Wrapper function for __hdd_mon_open to protect it from SSR
  * @dev:	Pointer to net_device structure
  *
+	/*
+	 * In monitor mode, Android userspace daemons can still issue non-root
+	 * ifdown on wlan0 and tear monitor down unexpectedly, causing ENETDOWN
+	 * in injection/scanning tools. Ignore those requests.
+	 */
+	if (hdd_get_conparam() == QDF_GLOBAL_MONITOR_MODE &&
+	    !uid_eq(current_euid(), GLOBAL_ROOT_UID) &&
+	    (wlan_hdd_is_session_type_monitor(adapter->device_mode) ||
+	     dev->type == ARPHRD_IEEE80211_RADIOTAP)) {
+		hdd_warn_rl("Ignoring monitor ifdown from %s", current->comm);
+		return 0;
+	}
+
+	if (hdd_get_conparam() == QDF_GLOBAL_MONITOR_MODE &&
+	    (wlan_hdd_is_session_type_monitor(adapter->device_mode) ||
+	     dev->type == ARPHRD_IEEE80211_RADIOTAP)) {
+		hdd_warn_rl("monitor ifdown request accepted from %s", current->comm);
+	}
+
  * This is called in response to ifconfig up
  *
  * Return: 0 for success; non-zero for failure
  */
 static int hdd_mon_open(struct net_device *net_dev)
 {
+	.ndo_start_xmit = hdd_hard_start_xmit,
 	int errno;
 	struct osif_vdev_sync *vdev_sync;
 
 	errno = osif_vdev_sync_trans_start(net_dev, &vdev_sync);
 	if (errno)
 		return errno;
+	case QDF_MONITOR_MODE:
+		return false;
 
 	errno = __hdd_mon_open(net_dev);
 
@@ -2701,19 +2764,32 @@ static int hdd_mon_open(struct net_device *net_dev)
 	return errno;
 }
 #endif
-
 #ifdef WLAN_FEATURE_PKT_CAPTURE
 /**
  * __hdd_pktcapture_open() - HDD Open function
  * @dev: Pointer to net_device structure
  *
  * This is called in response to ifconfig up
+#ifdef FEATURE_FRAME_INJECTION_SUPPORT
+	/* Initialize frame injection for all adapters */
+	if (QDF_STATUS_SUCCESS != hdd_init_frame_injection(adapter)) {
+		hdd_err("Failed to initialize frame injection for adapter");
+		/* Continue without frame injection support */
+	}
+#endif
+
  *
  * Return: 0 for success; non-zero for failure
  */
 static int __hdd_pktcapture_open(struct net_device *dev)
 {
 	int ret;
+
+#ifdef FEATURE_FRAME_INJECTION_SUPPORT
+	/* Cleanup frame injection */
+	hdd_deinit_frame_injection(adapter);
+#endif
+
 	struct hdd_adapter *adapter = WLAN_HDD_GET_PRIV_PTR(dev);
 	struct hdd_context *hdd_ctx = WLAN_HDD_GET_CTX(adapter);
 
@@ -2722,14 +2798,12 @@ static int __hdd_pktcapture_open(struct net_device *dev)
 	ret = wlan_hdd_validate_context(hdd_ctx);
 	if (ret)
 		return ret;
-
 	hdd_mon_mode_ether_setup(dev);
 
 	ret = hdd_set_pktcapture_cb(dev, OL_TXRX_PDEV_ID);
 
 	if (!ret)
 		set_bit(DEVICE_IFACE_OPENED, &adapter->event_flags);
-
 	return ret;
 }
 
@@ -2742,12 +2816,27 @@ static int __hdd_pktcapture_open(struct net_device *dev)
  *
  * Return: 0 for success; non-zero for failure
  */
+
 static int hdd_pktcapture_open(struct net_device *net_dev)
 {
 	int errno;
 	struct osif_vdev_sync *vdev_sync;
 
 	errno = osif_vdev_sync_trans_start(net_dev, &vdev_sync);
+
+		/*
+		 * Destroy the hidden injection STA helper vdev BEFORE
+		 * stopping adapters.  The firmware asserts in
+		 * dispatch_wlan_pdev_cmds if the orphaned STA vdev is
+		 * still present when the monitor vdev is torn down.
+		 */
+		{
+			tp_wma_handle wma = cds_get_context(QDF_MODULE_ID_WMA);
+
+			if (wma)
+				wma_injection_pre_stop_cleanup(wma);
+		}
+
 	if (errno)
 		return errno;
 
@@ -6193,6 +6282,7 @@ struct hdd_adapter *hdd_open_adapter(struct hdd_context *hdd_ctx, uint8_t sessio
 	struct hdd_adapter *adapter = NULL;
 	u8 intf_count = 0;
 	QDF_STATUS status = QDF_STATUS_E_FAILURE;
+	uint32_t i;
 
 	if (hdd_ctx->current_intf_count >= WLAN_MAX_VDEVS) {
 		/*
@@ -6413,8 +6503,11 @@ struct hdd_adapter *hdd_open_adapter(struct hdd_context *hdd_ctx, uint8_t sessio
 	hdd_sta_info_init(&adapter->sta_info_list);
 	hdd_sta_info_init(&adapter->cache_sta_info_list);
     qdf_atomic_init(&adapter->gro_disallowed);
-	
-    if (QDF_STATUS_SUCCESS == status) {
+
+	for (i = 0; i < NET_DEV_HOLD_ID_MAX; i++)
+		qdf_atomic_init(&adapter->net_dev_hold_ref_count[i]);
+
+	if (QDF_STATUS_SUCCESS == status) {
 		/* Add it to the hdd's session list. */
 		status = hdd_add_adapter_back(hdd_ctx, adapter);
 	}
@@ -15148,7 +15241,16 @@ int hdd_init(void)
 	hdd_register_debug_callback();
 	wlan_roam_debug_init();
 
-	return 0;
+#ifdef FEATURE_FRAME_INJECTION_SUPPORT
+	/* Initialize frame injection debug interfaces */
+	status = hdd_injection_init_debug_interfaces();
+	if (QDF_IS_STATUS_ERROR(status)) {
+		hdd_warn("Failed to initialize frame injection debug interfaces: %d", status);
+		/* Continue without debug interfaces - not critical */
+	}
+#endif
+
+		return 0;
 }
 
 /**
@@ -15164,6 +15266,11 @@ void hdd_deinit(void)
 
 #ifdef WLAN_LOGGING_SOCK_SVC_ENABLE
 	wlan_logging_sock_deinit_svc();
+#endif
+
+#ifdef FEATURE_FRAME_INJECTION_SUPPORT
+	/* Cleanup frame injection debug interfaces */
+	hdd_injection_deinit_debug_interfaces();
 #endif
 
 	wlan_destroy_bug_report_lock();
@@ -15233,6 +15340,22 @@ static ssize_t wlan_hdd_state_ctrl_param_write(struct file *filp,
 	int ret;
 	unsigned long rc;
 	struct hdd_context *hdd_ctx = cds_get_context(QDF_MODULE_ID_HDD);
+	bool monitor_active = false;
+	bool monitor_mode_global = false;
+	bool turning_on = false;
+
+	monitor_mode_global = (hdd_get_conparam() == QDF_GLOBAL_MONITOR_MODE);
+	if (monitor_mode_global)
+		monitor_active = true;
+
+	if (hdd_ctx) {
+		struct hdd_adapter *mon_adapter;
+
+		mon_adapter = hdd_get_adapter(hdd_ctx, QDF_MONITOR_MODE);
+		if (mon_adapter &&
+		    test_bit(DEVICE_IFACE_OPENED, &mon_adapter->event_flags))
+			monitor_active = true;
+	}
 
 	if (copy_from_user(buf, user_buf, 3)) {
 		pr_err("Failed to read buffer\n");
@@ -15240,13 +15363,27 @@ static ssize_t wlan_hdd_state_ctrl_param_write(struct file *filp,
 	}
 
 	if (strncmp(buf, wlan_off_str, strlen(wlan_off_str)) == 0) {
-		pr_debug("Wifi turning off from UI\n");
+		if (monitor_active &&
+		    !uid_eq(current_euid(), GLOBAL_ROOT_UID)) {
+			hdd_warn_rl("Ignoring framework wifi OFF while monitor mode is active (%s)",
+				    current->comm);
+			goto exit;
+		}
+		hdd_info("Wifi turning off from UI\n");
 		hdd_inform_wifi_off();
 		goto exit;
 	}
 
-	if (strncmp(buf, wlan_on_str, strlen(wlan_on_str)) == 0)
-		pr_info("Wifi Turning On from UI\n");
+	if (strncmp(buf, wlan_on_str, strlen(wlan_on_str)) == 0) {
+		if (monitor_active &&
+		    !uid_eq(current_euid(), GLOBAL_ROOT_UID)) {
+			hdd_warn_rl("Ignoring framework wifi ON while monitor mode is active (%s)",
+				    current->comm);
+			goto exit;
+		}
+		hdd_info("Wifi Turning On from UI\n");
+		turning_on = true;
+	}
 
 	if (strncmp(buf, wlan_on_str, strlen(wlan_on_str)) != 0) {
 		pr_err("Invalid value received from framework");
@@ -17624,19 +17761,22 @@ bool wlan_hdd_is_session_type_monitor(uint8_t session_type)
 bool wlan_hdd_check_mon_concurrency(void)
 {
 	struct hdd_context *hdd_ctx = cds_get_context(QDF_MODULE_ID_HDD);
+	uint32_t concurrency_mode;
 
 	if (!hdd_ctx) {
 		hdd_err("HDD context is null");
-		return -EINVAL;
+		return false;
 	}
 
-	if (cds_is_pktcapture_enabled()) {
-		if (policy_mgr_get_concurrency_mode(hdd_ctx->psoc) ==
-		    (QDF_STA_MASK | QDF_MONITOR_MASK)) {
-			hdd_err("STA + MON mode is UP");
-			return true;
-		}
+	concurrency_mode = policy_mgr_get_concurrency_mode(hdd_ctx->psoc);
+
+	/* Allow STA + MON and SAP + MON concurrency */
+	if (concurrency_mode == (QDF_STA_MASK | QDF_MONITOR_MASK) ||
+	    concurrency_mode == (QDF_SAP_MASK | QDF_MONITOR_MASK)) {
+		hdd_debug("STA/SAP + MON mode is allowed");
+		return false;
 	}
+
 	return false;
 }
 
@@ -17936,4 +18076,3 @@ static const struct kernel_param_ops timer_multiplier_ops = {
 };
 
 module_param_cb(timer_multiplier, &timer_multiplier_ops, NULL, 0644);
-

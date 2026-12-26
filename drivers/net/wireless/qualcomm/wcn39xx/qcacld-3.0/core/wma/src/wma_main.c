@@ -1,18 +1,69 @@
 /*
  * Copyright (c) 2013-2020 The Linux Foundation. All rights reserved.
  *
+#include "wma_frame_inject.h"
+#include "wma_frame_inject.h"
+#include "wma_frame_inject.h"
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
  * above copyright notice and this permission notice appear in all
  * copies.
+
+	/* Initialize frame injection queue */
+	qdf_status = wma_init_injection_queue(wma_handle);
+	if (qdf_status != QDF_STATUS_SUCCESS) {
+		WMA_LOGE("%s: Failed to initialize injection queue: %d",
+			 __func__, qdf_status);
+		/* Continue initialization - injection queue failure is not fatal */
+	}
+
  *
+
+	/* Initialize frame injection queue */
+	qdf_status = wma_init_injection_queue(wma_handle);
+	if (qdf_status != QDF_STATUS_SUCCESS) {
+		WMA_LOGE("%s: Failed to initialize injection queue: %d",
+	/* Deinitialize frame injection queue */
+	qdf_status = wma_deinit_injection_queue(wma_handle);
+	if (qdf_status != QDF_STATUS_SUCCESS) {
+		WMA_LOGE("%s: Failed to deinitialize injection queue: %d",
+			 __func__, qdf_status);
+	}
+
+			 __func__, qdf_status);
+		/* Continue initialization - injection queue failure is not fatal */
+	}
+
  * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL
+
+	/* Initialize frame injection queue */
+	qdf_status = wma_init_injection_queue(wma_handle);
+	if (qdf_status != QDF_STATUS_SUCCESS) {
+		WMA_LOGE("%s: Failed to initialize injection queue: %d",
+	/* Deinitialize frame injection queue */
+	qdf_status = wma_deinit_injection_queue(wma_handle);
+	if (qdf_status != QDF_STATUS_SUCCESS) {
+		WMA_LOGE("%s: Failed to deinitialize injection queue: %d",
+			 __func__, qdf_status);
+	}
+
+			 __func__, qdf_status);
+		/* Continue initialization - injection queue failure is not fatal */
+	}
+
  * WARRANTIES WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED
  * WARRANTIES OF MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE
  * AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL
  * DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR
  * PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER
  * TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
+	/* Deinitialize frame injection queue */
+	qdf_status = wma_deinit_injection_queue(wma_handle);
+	if (qdf_status != QDF_STATUS_SUCCESS) {
+		WMA_LOGE("%s: Failed to deinitialize injection queue: %d",
+			 __func__, qdf_status);
+	}
+
  * PERFORMANCE OF THIS SOFTWARE.
  */
 
