@@ -31,6 +31,7 @@
 #include "wlan_hdd_power.h"
 #include "wlan_logging_sock_svc.h"
 #include "wma_api.h"
+#include "wma_frame_inject.h"
 #include "wlan_hdd_napi.h"
 #include "wlan_policy_mgr_api.h"
 #include "qwlan_version.h"
@@ -783,6 +784,7 @@ static void hdd_soc_recovery_cleanup(void)
 	/* cancel/flush any pending/active idle shutdown work */
 	hdd_psoc_idle_timer_stop(hdd_ctx);
 	hdd_bus_bw_compute_timer_stop(hdd_ctx);
+	wma_injection_clear_helper_vdev_state();
 
 	/* nothing to do if the soc is already unloaded */
 	if (hdd_ctx->driver_status == DRIVER_MODULES_CLOSED) {

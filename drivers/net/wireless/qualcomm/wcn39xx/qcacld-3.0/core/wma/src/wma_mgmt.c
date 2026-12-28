@@ -71,6 +71,7 @@
 #include "wma_he.h"
 #include <qdf_crypto.h>
 #include "wma_twt.h"
+#include "wma_frame_inject.h"
 #include "wlan_p2p_cfg_api.h"
 #include "cfg_ucfg_api.h"
 #include "cfg_mlme_sta.h"
@@ -2610,6 +2611,26 @@ static int wma_process_mgmt_tx_completion(tp_wma_handle wma_handle,
 	wma_debug("status: %s wmi_desc_id: %d",
 		  wma_get_status_str(status), desc_id);
 
+	/*
+	 * Monitor-mode injection uses dedicated descriptor ids that are not
+	 * backed by MGMT_TXRX pool entries. Do not match desc_id == 0 because
+	 * index 0 is a valid normal mgmt_txrx pool descriptor.
+	 */
+	if (WMA_IS_INJECTION_DESC_ID(desc_id)) {
+		uint32_t norm_status = status;
+
+		if (status >= WMI_MGMT_TX_COMP_TYPE_MAX) {
+			norm_status = WMI_MGMT_TX_COMP_TYPE_DISCARD;
+			wma_err_rl("Injection: FW extended/unknown status 0x%x normalised to %u (%s)",
+				   status, norm_status,
+				   wma_get_status_str(norm_status));
+		}
+		wma_injection_record_fw_status_ex(desc_id, status, norm_status);
+		wma_handle_injection_fw_response(wma_handle, desc_id,
+						 norm_status);
+		return 0;
+	}
+
 	pdev = wma_handle->pdev;
 	if (!pdev) {
 		WMA_LOGE("%s: psoc ptr is NULL", __func__);
@@ -2617,10 +2638,13 @@ static int wma_process_mgmt_tx_completion(tp_wma_handle wma_handle,
 	}
 
 	buf = mgmt_txrx_get_nbuf(pdev, desc_id);
+	if (!buf) {
+		WMA_LOGE("%s: no mgmt desc for id %u status %u", __func__,
+			 desc_id, status);
+		return -EINVAL;
+	}
 
-
-	if (buf)
-		wma_mgmt_unmap_buf(wma_handle, buf);
+	wma_mgmt_unmap_buf(wma_handle, buf);
 
 #if !defined(REMOVE_PKT_LOG)
 	vdev_id = mgmt_txrx_get_vdev_id(pdev, desc_id);
@@ -2666,6 +2690,10 @@ int wma_mgmt_tx_completion_handler(void *handle, uint8_t *cmpl_event_params,
 		return -EINVAL;
 	}
 	cmpl_params = param_buf->fixed_param;
+	if (!cmpl_params) {
+		wma_err_rl("Invalid mgmt Tx completion fixed_param (NULL)");
+		return -EINVAL;
+	}
 
 	wma_process_mgmt_tx_completion(wma_handle,
 		cmpl_params->desc_id, cmpl_params->status);

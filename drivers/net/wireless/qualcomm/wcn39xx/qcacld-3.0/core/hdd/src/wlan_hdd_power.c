@@ -61,6 +61,7 @@
 #include <wlan_hdd_lpass.h>
 
 #include <wma_types.h>
+#include "wma_frame_inject.h"
 #include <ol_txrx_osif_api.h>
 #include <ol_defines.h>
 #include "hif.h"
@@ -1208,6 +1209,7 @@ hdd_suspend_wlan(void)
 	QDF_STATUS status;
 	struct hdd_adapter *adapter = NULL;
 	uint32_t conn_state_mask = 0;
+	bool mon_active = false;
 
 	hdd_info("WLAN being suspended by OS");
 
@@ -1237,9 +1239,19 @@ hdd_suspend_wlan(void)
 		if (adapter->device_mode == QDF_STA_MODE)
 			status = hdd_enable_default_pkt_filters(adapter);
 
+		if (adapter->device_mode == QDF_MONITOR_MODE)
+			mon_active = true;
+
 		/* Configure supported OffLoads */
 		hdd_enable_host_offloads(adapter, pmo_apps_suspend);
 		hdd_update_conn_state_mask(adapter, &conn_state_mask);
+	}
+
+	if (mon_active) {
+		tp_wma_handle wma = cds_get_context(QDF_MODULE_ID_WMA);
+
+		if (wma)
+			wma_injection_pre_stop_cleanup(wma);
 	}
 
 	status = ucfg_pmo_psoc_user_space_suspend_req(hdd_ctx->psoc,

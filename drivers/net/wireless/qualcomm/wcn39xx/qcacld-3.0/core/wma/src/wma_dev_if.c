@@ -51,6 +51,7 @@
 #include "csr_api.h"
 
 #include "wma_internal.h"
+#include "wma_frame_inject.h"
 
 #include "wma_ocb.h"
 #include "cdp_txrx_cfg.h"
@@ -545,11 +546,23 @@ static void wma_handle_monitor_mode_vdev_detach(tp_wma_handle wma,
 						uint8_t vdev_id)
 {
 	struct wma_txrx_node *iface;
+	struct del_bss_resp *resp;
 
 	iface = &wma->interfaces[vdev_id];
-	wlan_vdev_mlme_sm_deliver_evt(iface->vdev,
-				      WLAN_VDEV_SM_EV_DOWN,
-				      0, NULL);
+	resp = qdf_mem_malloc(sizeof(*resp));
+	if (resp) {
+		resp->vdev_id = vdev_id;
+		resp->status = QDF_STATUS_SUCCESS;
+		wlan_vdev_mlme_sm_deliver_evt(iface->vdev,
+					      WLAN_VDEV_SM_EV_DOWN,
+					      sizeof(*resp), resp);
+	} else {
+		WMA_LOGE("%s: failed to allocate del_bss_resp for vdev %u",
+			 __func__, vdev_id);
+		wlan_vdev_mlme_sm_deliver_evt(iface->vdev,
+					      WLAN_VDEV_SM_EV_DOWN,
+					      0, NULL);
+	}
 	iface->vdev_active = false;
 }
 
@@ -3025,6 +3038,11 @@ int wma_peer_delete_handler(void *handle, uint8_t *cmd_param_info,
 			event->vdev_id, macaddr);
 	wlan_roam_debug_log(event->vdev_id, DEBUG_PEER_DELETE_RESP,
 			    DEBUG_INVALID_PEER_ID, macaddr, NULL, 0, 0);
+	if (wma_injection_is_helper_vdev_id(event->vdev_id)) {
+		wma_debug("Ignoring peer delete response for injection helper vdev %u",
+			  event->vdev_id);
+		return 0;
+	}
 	req_msg = wma_find_remove_req_msgtype(wma, event->vdev_id,
 					WMA_DELETE_STA_REQ);
 	if (!req_msg) {

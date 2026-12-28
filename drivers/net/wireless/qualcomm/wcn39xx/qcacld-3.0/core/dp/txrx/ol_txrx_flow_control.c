@@ -55,6 +55,9 @@
 static void
 ol_tx_register_global_mgmt_pool(struct ol_txrx_pdev_t *pdev)
 {
+	if (pdev->mgmt_pool)
+		return;
+
 	pdev->mgmt_pool = ol_tx_create_flow_pool(TX_FLOW_MGMT_POOL_ID,
 						 TX_FLOW_MGMT_POOL_SIZE);
 	if (!pdev->mgmt_pool)
@@ -70,7 +73,11 @@ ol_tx_register_global_mgmt_pool(struct ol_txrx_pdev_t *pdev)
 static void
 ol_tx_deregister_global_mgmt_pool(struct ol_txrx_pdev_t *pdev)
 {
+	if (!pdev->mgmt_pool)
+		return;
+
 	ol_tx_dec_pool_ref(pdev->mgmt_pool, false);
+	pdev->mgmt_pool = NULL;
 }
 #else
 static inline void
@@ -163,11 +170,33 @@ uint32_t ol_tx_get_total_free_desc(struct ol_txrx_pdev_t *pdev)
  */
 void ol_tx_register_flow_control(struct ol_txrx_pdev_t *pdev)
 {
+	uint8_t mgmt_over_wmi;
+
+	if (!pdev)
+		return;
+
 	qdf_spinlock_create(&pdev->tx_desc.flow_pool_list_lock);
 	TAILQ_INIT(&pdev->tx_desc.flow_pool_list);
 
-	if (!ol_tx_get_is_mgmt_over_wmi_enabled())
+	mgmt_over_wmi = ol_tx_get_is_mgmt_over_wmi_enabled();
+	ol_txrx_info("flowctl init: is_mgmt_over_wmi_enabled=%u", mgmt_over_wmi);
+
+	/*
+	 * FORCE REGISTER GLOBAL MGMT POOL
+	 * Keep a global mgmt pool even when mgmt-over-WMI is enabled so the
+	 * legacy cdp_mgmt_send_ext fallback can still allocate descriptors during frame injection.
+	 */
+	if (!mgmt_over_wmi)
 		ol_tx_register_global_mgmt_pool(pdev);
+
+	ol_txrx_info("flowctl init: global mgmt pool ptr=%pK", pdev->mgmt_pool);
+	if (pdev->mgmt_pool) {
+		ol_txrx_info("flowctl init: global mgmt pool size=%u avail=%u",
+			     pdev->mgmt_pool->flow_pool_size,
+			     pdev->mgmt_pool->avail_desc);
+	} else {
+		ol_txrx_err("flowctl init: failed to initialize global mgmt pool!");
+	}
 }
 
 /**
@@ -182,8 +211,7 @@ void ol_tx_deregister_flow_control(struct ol_txrx_pdev_t *pdev)
 	struct ol_tx_flow_pool_t *pool = NULL;
 	struct cdp_soc_t *soc;
 
-	if (!ol_tx_get_is_mgmt_over_wmi_enabled())
-		ol_tx_deregister_global_mgmt_pool(pdev);
+	ol_tx_deregister_global_mgmt_pool(pdev);
 
 	soc = cds_get_context(QDF_MODULE_ID_SOC);
 
@@ -802,21 +830,23 @@ static struct ol_tx_flow_pool_t *ol_tx_get_flow_pool(uint8_t flow_pool_id)
  *
  * Return: none
  */
-static void ol_tx_flow_pool_vdev_map(struct ol_tx_flow_pool_t *pool,
+static bool ol_tx_flow_pool_vdev_map(struct ol_tx_flow_pool_t *pool,
 				     uint8_t vdev_id)
 {
 	struct ol_txrx_vdev_t *vdev;
 
 	vdev = (struct ol_txrx_vdev_t *)ol_txrx_get_vdev_from_vdev_id(vdev_id);
 	if (!vdev) {
-		ol_txrx_err("invalid vdev_id %d", vdev_id);
-		return;
+		ol_txrx_dbg("invalid vdev_id %d (no host vdev, skip map)",
+			    vdev_id);
+		return false;
 	}
 
 	vdev->pool = pool;
 	qdf_spin_lock_bh(&pool->flow_pool_lock);
 	pool->member_flow_id = vdev_id;
 	qdf_spin_unlock_bh(&pool->flow_pool_lock);
+	return true;
 }
 
 /**
@@ -893,7 +923,11 @@ void ol_tx_flow_pool_map_handler(uint8_t flow_id, uint8_t flow_type,
 	switch (type) {
 
 	case FLOW_TYPE_VDEV:
-		ol_tx_flow_pool_vdev_map(pool, flow_id);
+		if (!ol_tx_flow_pool_vdev_map(pool, flow_id)) {
+			if (pool_create)
+				ol_tx_dec_pool_ref(pool, false);
+			break;
+		}
 		pdev->pause_cb(flow_id,
 			       WLAN_NETIF_PRIORITY_QUEUE_ON,
 			       WLAN_DATA_FLOW_CONTROL_PRIORITY);

@@ -291,8 +291,19 @@ static int target_if_vdev_mgr_start_response_handler(ol_scn_t scn,
 							   START_RESPONSE_BIT);
 
 	if (QDF_IS_STATUS_ERROR(status)) {
-		mlme_err("PSOC_%d VDEV_%d: VDE MGR RSP Timer stop failed",
-			 psoc->soc_objmgr.psoc_id, vdev_id);
+		struct wlan_objmgr_vdev *tmp_vdev;
+
+		tmp_vdev = wlan_objmgr_get_vdev_by_id_from_psoc(
+				psoc, vdev_id, WLAN_VDEV_TARGET_IF_ID);
+		if (tmp_vdev) {
+			mlme_err("PSOC_%d VDEV_%d: VDE MGR RSP Timer stop failed",
+				 psoc->soc_objmgr.psoc_id, vdev_id);
+			wlan_objmgr_vdev_release_ref(tmp_vdev,
+						     WLAN_VDEV_TARGET_IF_ID);
+		} else {
+			mlme_debug("PSOC_%d VDEV_%d: unmanaged vdev rsp timer not active",
+				   psoc->soc_objmgr.psoc_id, vdev_id);
+		}
 		goto err;
 	}
 
@@ -364,8 +375,19 @@ static int target_if_vdev_mgr_stop_response_handler(ol_scn_t scn,
 						   STOP_RESPONSE_BIT);
 
 	if (QDF_IS_STATUS_ERROR(status)) {
-		mlme_err("PSOC_%d VDEV_%d: VDE MGR RSP Timer stop failed",
-			 psoc->soc_objmgr.psoc_id, vdev_id);
+		struct wlan_objmgr_vdev *tmp_vdev;
+
+		tmp_vdev = wlan_objmgr_get_vdev_by_id_from_psoc(
+				psoc, vdev_id, WLAN_VDEV_TARGET_IF_ID);
+		if (tmp_vdev) {
+			mlme_err("PSOC_%d VDEV_%d: VDE MGR RSP Timer stop failed",
+				 psoc->soc_objmgr.psoc_id, vdev_id);
+			wlan_objmgr_vdev_release_ref(tmp_vdev,
+						     WLAN_VDEV_TARGET_IF_ID);
+		} else {
+			mlme_debug("PSOC_%d VDEV_%d: unmanaged vdev rsp timer not active",
+				   psoc->soc_objmgr.psoc_id, vdev_id);
+		}
 		goto err;
 	}
 
@@ -429,8 +451,22 @@ static int target_if_vdev_mgr_delete_response_handler(ol_scn_t scn,
 						DELETE_RESPONSE_BIT);
 
 	if (QDF_IS_STATUS_ERROR(status)) {
-		mlme_err("PSOC_%d VDEV_%d: VDE MGR RSP Timer stop failed",
-			 wlan_psoc_get_id(psoc), vdev_del_resp.vdev_id);
+		struct wlan_objmgr_vdev *tmp_vdev;
+
+		tmp_vdev = wlan_objmgr_get_vdev_by_id_from_psoc(
+				psoc, vdev_del_resp.vdev_id,
+				WLAN_VDEV_TARGET_IF_ID);
+		if (tmp_vdev) {
+			mlme_err("PSOC_%d VDEV_%d: VDE MGR RSP Timer stop failed",
+				 wlan_psoc_get_id(psoc),
+				 vdev_del_resp.vdev_id);
+			wlan_objmgr_vdev_release_ref(tmp_vdev,
+						     WLAN_VDEV_TARGET_IF_ID);
+		} else {
+			mlme_debug("PSOC_%d VDEV_%d: unmanaged vdev rsp timer not active",
+				   wlan_psoc_get_id(psoc),
+				   vdev_del_resp.vdev_id);
+		}
 		goto err;
 	}
 

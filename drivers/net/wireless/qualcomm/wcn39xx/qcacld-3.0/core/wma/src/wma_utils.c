@@ -4548,7 +4548,14 @@ wma_mlme_vdev_notify_down_complete(struct vdev_mlme_obj *vdev_mlme,
 	tp_wma_handle wma;
 	QDF_STATUS status;
 	uint32_t vdev_stop_type;
+	uint8_t vdev_id;
 	struct del_bss_resp *resp = (struct del_bss_resp *)data;
+
+	if (!vdev_mlme || !vdev_mlme->vdev) {
+		WMA_LOGE("%s: vdev_mlme or vdev is NULL", __func__);
+		status = QDF_STATUS_E_INVAL;
+		goto end;
+	}
 
 	if (mlme_is_connection_fail(vdev_mlme->vdev) ||
 	    mlme_get_vdev_start_failed(vdev_mlme->vdev)) {
@@ -4556,6 +4563,8 @@ wma_mlme_vdev_notify_down_complete(struct vdev_mlme_obj *vdev_mlme,
 			 __func__);
 		mlme_set_connection_fail(vdev_mlme->vdev, false);
 		mlme_set_vdev_start_failed(vdev_mlme->vdev, false);
+		if (resp)
+			qdf_mem_free(resp);
 		return QDF_STATUS_SUCCESS;
 	}
 
@@ -4566,7 +4575,9 @@ wma_mlme_vdev_notify_down_complete(struct vdev_mlme_obj *vdev_mlme,
 		goto end;
 	}
 
-	status = mlme_get_vdev_stop_type(wma->interfaces[resp->vdev_id].vdev,
+	vdev_id = resp ? resp->vdev_id : wlan_vdev_get_id(vdev_mlme->vdev);
+
+	status = mlme_get_vdev_stop_type(wma->interfaces[vdev_id].vdev,
 					 &vdev_stop_type);
 	if (QDF_IS_STATUS_ERROR(status)) {
 		WMA_LOGE("%s: Failed to get msg_type", __func__);
@@ -4575,6 +4586,11 @@ wma_mlme_vdev_notify_down_complete(struct vdev_mlme_obj *vdev_mlme,
 	}
 
 	if (vdev_stop_type == WMA_DELETE_BSS_HO_FAIL_REQ) {
+		if (!resp) {
+			WMA_LOGE("%s: NULL resp for HO fail on vdev %u",
+				 __func__, vdev_id);
+			return QDF_STATUS_E_NOMEM;
+		}
 		resp->status = QDF_STATUS_SUCCESS;
 		wma_send_msg_high_priority(wma, WMA_DELETE_BSS_HO_FAIL_RSP,
 					   (void *)resp, 0);
@@ -4585,12 +4601,18 @@ wma_mlme_vdev_notify_down_complete(struct vdev_mlme_obj *vdev_mlme,
 		lim_join_result_callback(wma->mac_context,
 					 wlan_vdev_get_id(vdev_mlme->vdev));
 	} else {
+		if (!resp) {
+			WMA_LOGE("%s: NULL resp for del_bss on vdev %u",
+				 __func__, vdev_id);
+			return QDF_STATUS_E_NOMEM;
+		}
 		wma_send_del_bss_response(wma, resp);
 		return QDF_STATUS_SUCCESS;
 	}
 
 end:
-	qdf_mem_free(resp);
+	if (resp)
+		qdf_mem_free(resp);
 
 	return status;
 }
@@ -4692,6 +4714,7 @@ QDF_STATUS wma_mon_mlme_vdev_down_send(struct vdev_mlme_obj *vdev_mlme,
 	uint8_t vdev_id;
 	tp_wma_handle wma = cds_get_context(QDF_MODULE_ID_WMA);
 	QDF_STATUS status;
+	struct del_bss_resp *resp;
 
 	if (!wma) {
 		WMA_LOGE("%s wma handle is NULL", __func__);
@@ -4705,10 +4728,21 @@ QDF_STATUS wma_mon_mlme_vdev_down_send(struct vdev_mlme_obj *vdev_mlme,
 		WMA_LOGE("%s: Failed to send vdev down cmd: vdev %d",
 			 __func__, vdev_id);
 
+	resp = qdf_mem_malloc(sizeof(*resp));
+	if (!resp) {
+		WMA_LOGE("%s: failed to allocate del_bss_resp for vdev %u",
+			 __func__, vdev_id);
+		wlan_vdev_mlme_sm_deliver_evt(vdev_mlme->vdev,
+					      WLAN_VDEV_SM_EV_DOWN_COMPLETE,
+					      0, NULL);
+		return QDF_STATUS_E_NOMEM;
+	}
+	resp->vdev_id = vdev_id;
+	resp->status = status;
 	wlan_vdev_mlme_sm_deliver_evt(vdev_mlme->vdev,
 				      WLAN_VDEV_SM_EV_DOWN_COMPLETE,
-				      0,
-				      NULL);
+				      sizeof(*resp),
+				      resp);
 
 	return status;
 }

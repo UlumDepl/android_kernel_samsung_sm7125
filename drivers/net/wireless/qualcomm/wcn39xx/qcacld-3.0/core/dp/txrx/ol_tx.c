@@ -174,21 +174,37 @@ ol_txrx_mgmt_send_ext(struct cdp_soc_t *soc_hdl, uint8_t vdev_id,
 		      qdf_nbuf_t tx_mgmt_frm, uint8_t type,
 		      uint8_t use_6mbps, uint16_t chanfreq)
 {
-	struct ol_txrx_soc_t *soc = cdp_soc_t_to_ol_txrx_soc_t(soc_hdl);
-	ol_txrx_vdev_handle vdev = ol_txrx_get_vdev_from_soc_vdev_id(soc,
-								     vdev_id);
+	struct ol_txrx_soc_t *soc;
+	ol_txrx_vdev_handle vdev;
 	struct ol_txrx_pdev_t *pdev;
 	struct ol_tx_desc_t *tx_desc;
 	struct ol_txrx_msdu_info_t tx_msdu_info;
 	int result = 0;
+	void *mgmt_pool_dbg = NULL;
 
+	if (!soc_hdl || !tx_mgmt_frm)
+		return -EINVAL;
+
+	soc = cdp_soc_t_to_ol_txrx_soc_t(soc_hdl);
+	if (!soc)
+		return -EFAULT;
+
+	vdev = ol_txrx_get_vdev_from_soc_vdev_id(soc, vdev_id);
 	if (!vdev || !vdev->pdev)
-		return QDF_STATUS_E_FAULT;
+		return -EFAULT;
+
+	TXRX_ASSERT1(type < OL_TXRX_MGMT_NUM_TYPES);
+	if (type >= OL_TXRX_MGMT_NUM_TYPES)
+		return -EINVAL;
 
 	pdev = vdev->pdev;
+#ifdef QCA_LL_TX_FLOW_GLOBAL_MGMT_POOL
+	mgmt_pool_dbg = pdev->mgmt_pool;
+#endif
+	qdf_mem_zero(&tx_msdu_info, sizeof(tx_msdu_info));
 	tx_msdu_info.tso_info.is_tso = 0;
 
-	tx_msdu_info.htt.action.use_6mbps = use_6mbps;
+	tx_msdu_info.htt.action.use_6mbps = use_6mbps ? 1 : 0;
 	tx_msdu_info.htt.info.ext_tid = HTT_TX_EXT_TID_MGMT;
 	tx_msdu_info.htt.info.vdev_id = vdev->vdev_id;
 	tx_msdu_info.htt.action.do_tx_complete =
@@ -237,16 +253,21 @@ ol_txrx_mgmt_send_ext(struct cdp_soc_t *soc_hdl, uint8_t vdev_id,
 	tx_msdu_info.peer = NULL;
 
 	tx_desc = ol_txrx_mgmt_tx_desc_alloc(pdev, vdev, tx_mgmt_frm,
-							&tx_msdu_info);
-	if (!tx_desc)
+					     &tx_msdu_info);
+	if (!tx_desc) {
+		ol_txrx_err("mgmt tx desc alloc failed: vdev=%u type=%u chanfreq=%u mgmt_pool=%pK vdev_pool=%pK",
+			    vdev->vdev_id, type, chanfreq, mgmt_pool_dbg,
+			    vdev->pool);
 		return -EINVAL;       /* can't accept the tx mgmt frame */
+	}
 
 	TXRX_STATS_MSDU_INCR(pdev, tx.mgmt, tx_mgmt_frm);
-	TXRX_ASSERT1(type < OL_TXRX_MGMT_NUM_TYPES);
 	tx_desc->pkt_type = type + OL_TXRX_MGMT_TYPE_BASE;
 
 	result = ol_txrx_mgmt_send_frame(vdev, tx_desc, tx_mgmt_frm,
-						&tx_msdu_info, chanfreq);
+					 &tx_msdu_info, chanfreq);
+	if (result)
+		return result;
 
 	return 0;               /* accepted the tx mgmt frame */
 }

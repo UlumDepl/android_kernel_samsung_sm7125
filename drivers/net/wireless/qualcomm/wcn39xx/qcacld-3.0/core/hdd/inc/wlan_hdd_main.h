@@ -97,6 +97,9 @@
 #include "wlan_hdd_oemdata.h"
 #endif
 #include "wlan_hdd_he.h"
+#ifdef FEATURE_FRAME_INJECTION_SUPPORT
+#include "wlan_hdd_frame_inject.h"
+#endif
 
 #include <net/neighbour.h>
 #include <net/netevent.h>
@@ -1401,6 +1404,10 @@ struct hdd_adapter {
 	qdf_work_t netdev_features_update_work;
 	qdf_atomic_t gro_disallowed;
 	uint8_t gro_flushed[DP_MAX_RX_THREADS];
+
+#ifdef FEATURE_FRAME_INJECTION_SUPPORT
+	struct hdd_injection_ctx *injection_ctx;
+#endif
 };
 
 #define WLAN_HDD_GET_STATION_CTX_PTR(adapter) (&(adapter)->session.station)
@@ -1982,6 +1989,9 @@ struct hdd_context {
 	bool en_tcp_delack_no_lro;
 	bool force_rsne_override;
 	qdf_wake_lock_t monitor_mode_wakelock;
+	bool mon_ps_wow_saved;
+	enum powersave_mode saved_ps_mode;
+	enum pmo_wow_enable_type saved_wow_mode;
 	bool lte_coex_ant_share;
 	bool obss_scan_offload;
 	int sscan_pid;
@@ -4629,5 +4639,7 @@ void hdd_init_start_completion(void);
  * Return: None
  */
 void hdd_netdev_update_features(struct hdd_adapter *adapter);
+
+void hdd_mon_restore_ps_and_wow(struct hdd_context *hdd_ctx);
 
 #endif /* end #if !defined(WLAN_HDD_MAIN_H) */

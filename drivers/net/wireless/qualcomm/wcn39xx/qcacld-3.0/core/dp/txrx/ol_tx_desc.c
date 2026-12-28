@@ -268,6 +268,17 @@ ol_tx_desc_alloc_wrapper(struct ol_txrx_pdev_t *pdev,
 			 struct ol_txrx_vdev_t *vdev,
 			 struct ol_txrx_msdu_info_t *msdu_info)
 {
+	/*
+	 * Kernel uses 2-arg ol_tx_desc_alloc(pdev, vdev) backed by a shared
+	 * TX descriptor pool. Separate mgmt_pool and vdev->pool fallback
+	 * logic from the patch is skipped here because mgmt, data, and
+	 * injected frames already share the same pool; callers handle NULL.
+	 */
+	(void)msdu_info;
+
+	if (!pdev || !vdev)
+		return NULL;
+
 	return ol_tx_desc_alloc(pdev, vdev);
 }
 
@@ -344,10 +355,24 @@ ol_tx_desc_alloc_wrapper(struct ol_txrx_pdev_t *pdev,
 			 struct ol_txrx_vdev_t *vdev,
 			 struct ol_txrx_msdu_info_t *msdu_info)
 {
-	if (qdf_unlikely(msdu_info->htt.info.frame_type == htt_pkt_type_mgmt))
-		return ol_tx_desc_alloc(pdev, vdev, pdev->mgmt_pool);
-	else
+	struct ol_tx_desc_t *tx_desc = NULL;
+
+	if (!pdev || !vdev)
+		return NULL;
+
+	if (qdf_unlikely(msdu_info &&
+			 msdu_info->htt.info.frame_type == htt_pkt_type_mgmt) &&
+	    pdev->mgmt_pool) {
+		tx_desc = ol_tx_desc_alloc(pdev, vdev, pdev->mgmt_pool);
+		if (tx_desc)
+			return tx_desc;
+	}
+
+	/* Fall back to vdev->pool when mgmt_pool is NULL or exhausted. */
+	if (vdev->pool)
 		return ol_tx_desc_alloc(pdev, vdev, vdev->pool);
+
+	return NULL;
 }
 #else
 struct ol_tx_desc_t *
@@ -355,6 +380,11 @@ ol_tx_desc_alloc_wrapper(struct ol_txrx_pdev_t *pdev,
 			 struct ol_txrx_vdev_t *vdev,
 			 struct ol_txrx_msdu_info_t *msdu_info)
 {
+	(void)msdu_info;
+
+	if (!pdev || !vdev || !vdev->pool)
+		return NULL;
+
 	return ol_tx_desc_alloc(pdev, vdev, vdev->pool);
 }
 #endif
