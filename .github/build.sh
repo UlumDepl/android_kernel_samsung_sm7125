@@ -2,7 +2,7 @@
 set -euo pipefail
 export LC_ALL=C
 
-#  1. Path & Konfigurasi
+# Path & konfigurasi
 if ROOT_DIR="$(git rev-parse --show-toplevel 2>/dev/null)"; then
     :
 else
@@ -24,7 +24,7 @@ NO_ERROR_ON_MISMATCH="${NO_ERROR_ON_MISMATCH:-y}"
 BUILD_VERBOSE="${BUILD_VERBOSE:-0}"
 
 OUT_DIR="${OUT_DIR:-$ROOT_DIR/out}"
-LOG="$ROOT_DIR/build.log"
+LOG="${LOG_PATH:-$ROOT_DIR/build.log}"
 BUILD_STAMP="$(TZ='Asia/Jakarta' date '+%Y%m%d-%H%M')"
 
 MKBOOTIMG_DIR="${MKBOOTIMG_DIR:-$ROOT_DIR/mkbootimg}"
@@ -43,8 +43,7 @@ is_enabled() {
 }
 
 log() {
-    local BAR="==============================================="
-    printf '%s\n%s\n%s\n' "$BAR" "$1" "$BAR" | tee -a "$LOG"
+    printf '\n[%s] %s\n' "$(TZ='Asia/Jakarta' date '+%H:%M:%S')" "$1" | tee -a "$LOG"
 }
 
 export_env() {
@@ -53,24 +52,18 @@ export_env() {
     fi
 }
 
-#  2. Resolusi Target, Varian & Defconfig
+# Resolusi target, varian, dan defconfig
 case "$DEVICE_NAME" in
     a72q)
         DEVICE_LABEL="Samsung Galaxy A72"
-        DEVICE_ALT1="a72qxx"
-        DEVICE_ALT2="a72qnsxx"
-        DEVICE_MODEL="SM-A725F"
         BOARD_NAME="SRPTJ06B011"
         ;;
     a52q)
         DEVICE_LABEL="Samsung Galaxy A52"
-        DEVICE_ALT1="a52qxx"
-        DEVICE_ALT2="a52qnsxx"
-        DEVICE_MODEL="SM-A525F"
         BOARD_NAME="SRPTH31C002"
         ;;
     *)
-        echo "Target device tidak valid: $DEVICE_NAME (pilih a72q atau a52q)"
+        echo "Target device tidak valid: $DEVICE_NAME | pilih a72q atau a52q"
         exit 1
         ;;
 esac
@@ -79,7 +72,7 @@ case "$KSU_VARIANT" in
     ksu)            VARIANT_TAG="ksu" ;;
     vanilla|nonksu) VARIANT_TAG="vanilla" ;;
     *)
-        echo "Varian KSU tidak valid: $KSU_VARIANT (gunakan ksu atau vanilla)"
+        echo "Varian KSU tidak valid: $KSU_VARIANT | gunakan ksu atau vanilla"
         exit 1
         ;;
 esac
@@ -97,7 +90,7 @@ else
 fi
 DEFCONFIG_LABEL="${DEFCONFIG_TARGETS[*]}"
 
-#  3. Toolchain & Compiler Flags
+# Toolchain & compiler flags
 if [[ -n "${TOOLCHAIN_DIR:-}" && -d "$TOOLCHAIN_DIR" ]]; then
     export PATH="$TOOLCHAIN_DIR:$PATH"
 elif [[ -d "$ROOT_DIR/llvm-aosp/bin" ]]; then
@@ -171,7 +164,6 @@ BROKEN_PIPE_COUNT="0"
 export_env \
     "DEVICE_NAME=$DEVICE_NAME" \
     "DEVICE_LABEL=$DEVICE_LABEL" \
-    "DEVICE_MODEL=$DEVICE_MODEL" \
     "VARIANT_TAG=$VARIANT_TAG" \
     "DEFCONFIG=$DEFCONFIG_LABEL" \
     "CLANG_FULL=$CLANG_FULL" \
@@ -179,10 +171,26 @@ export_env \
     "CLANG_REV=$CLANG_REV" \
     "LOG_PATH=$LOG"
 
-#  4. Helper & Fungsi Pipeline
+# Guard agar rm -rf tidak pernah menyentuh root source atau cache toolchain
+safe_clean_out() {
+    local out_abs root_abs clang_abs ccache_abs
+    out_abs="$(realpath -m "$OUT_DIR")"
+    root_abs="$(realpath -m "$ROOT_DIR")"
+    clang_abs="$(realpath -m "$ROOT_DIR/llvm-aosp")"
+    ccache_abs="$(realpath -m "$ROOT_DIR/.ccache")"
+
+    if [[ -z "$out_abs" || "$out_abs" == "/" || "$out_abs" == "$root_abs" || "$out_abs" == "$clang_abs" || "$out_abs" == "$clang_abs/"* || "$out_abs" == "$ccache_abs" || "$out_abs" == "$ccache_abs/"* ]]; then
+        echo "OUT_DIR tidak aman untuk dihapus: $out_abs"
+        exit 1
+    fi
+    rm -rf "$out_abs"
+    log "Clean build aktif: membersihkan $out_abs"
+}
+
+# Fungsi pipeline
 build_kernel() {
     log "Toolchain: $CLANG_FULL"
-    log "Defconfig: $DEFCONFIG_LABEL ($VARIANT_TAG) | JOBS=$MAKE_JOBS | CC=$CC_BIN"
+    log "Target: $DEVICE_NAME | Variant: $VARIANT_TAG | Defconfig: $DEFCONFIG_LABEL | Jobs: $MAKE_JOBS | CC: $CC_BIN"
 
     make "${MAKE_FLAGS[@]}" "${DEFCONFIG_TARGETS[@]}" 2>&1 | tee -a "$LOG"
 
@@ -204,15 +212,12 @@ build_kernel() {
         exit 1
     fi
 
-    log "Ringkasan opsi kritis .config:"
-    grep -E "^(CONFIG_LOCALVERSION|CONFIG_LOCALVERSION_AUTO|CONFIG_KSU|CONFIG_NOMOUNT|CONFIG_LRU_GEN|CONFIG_HAVE_COPY_THREAD_TLS|CONFIG_LTO|CONFIG_THINLTO|CONFIG_CFI|CONFIG_SHADOW_CALL_STACK|CONFIG_IKCONFIG)" "$OUT_DIR/.config" | tee -a "$LOG" || true
-
-    log "Kompilasi kernel ($DEVICE_NAME - $VARIANT_TAG)..."
+    log "Kompilasi kernel: $DEVICE_NAME | $VARIANT_TAG"
     make "${MAKE_FLAGS[@]}" all 2>&1 | tee -a "$LOG"
 
     BROKEN_PIPE_COUNT="$(grep -c "Broken pipe" "$LOG" || true)"
     if [[ "$BROKEN_PIPE_COUNT" -gt 0 ]]; then
-        log "PERINGATAN: Ditemukan ${BROKEN_PIPE_COUNT}x 'Broken pipe' di build.log"
+        log "Peringatan: ditemukan ${BROKEN_PIPE_COUNT}x Broken pipe di build.log"
     fi
 
     if [[ ! -f "$OUT_DIR/arch/arm64/boot/Image" ]]; then
@@ -223,22 +228,22 @@ build_kernel() {
 
 build_dtbo() {
     if ! is_enabled "$BUILD_DTBO_IMG"; then
-        log "Melewati build dtbo.img (BUILD_DTBO_IMG=0)"
+        log "Melewati build dtbo.img karena BUILD_DTBO_IMG=0"
         return 0
     fi
 
-    log "Building dtbo.img..."
+    log "Building dtbo.img"
     mapfile -t DTBO_FILES < <(
         find "$OUT_DIR/arch/arm64/boot/dts/samsung" \
             -name "atoll-sec-${DEVICE_NAME}-eur-overlay-*.dtbo" 2>/dev/null | sort
     )
     if [[ ${#DTBO_FILES[@]} -eq 0 ]]; then
-        echo "No DTBO files found!" | tee -a "$LOG"
+        echo "No DTBO files found" | tee -a "$LOG"
         find "$OUT_DIR/arch/arm64/boot/dts/samsung" -maxdepth 2 -name "*.dtbo" 2>/dev/null | tee -a "$LOG" || true
         exit 1
     fi
     if [[ ! -x "$ROOT_DIR/tools/mkdtimg" ]]; then
-        echo "tools/mkdtimg tidak ditemukan atau tidak executable!" | tee -a "$LOG"
+        echo "tools/mkdtimg tidak ditemukan atau tidak executable" | tee -a "$LOG"
         exit 1
     fi
 
@@ -268,22 +273,22 @@ PY
 
     echo "Image: ${FILE_SIZE} B | Header image_size: ${HDR_SIZE} B | End: $(printf '0x%x' "$KERNEL_END")" | tee -a "$LOG"
     if (( KERNEL_END > TAGS_OFF || KERNEL_END > DTB_OFF || KERNEL_END > RAMDISK_OFF )); then
-        log "PERINGATAN boot.img: End $(printf '0x%x' "$KERNEL_END") melewati TAGS=$(printf '0x%x' "$TAGS_OFF") / DTB=$(printf '0x%x' "$DTB_OFF") / RAMDISK=$(printf '0x%x' "$RAMDISK_OFF"). Cek offset stock boot.img sebelum flash langsung."
+        log "Peringatan boot.img: End $(printf '0x%x' "$KERNEL_END") melewati TAGS=$(printf '0x%x' "$TAGS_OFF") / DTB=$(printf '0x%x' "$DTB_OFF") / RAMDISK=$(printf '0x%x' "$RAMDISK_OFF"). Cek offset stock boot.img sebelum flash."
     fi
 }
 
 build_boot() {
     if ! is_enabled "$BUILD_BOOT_IMG"; then
-        log "Melewati build boot.img (BUILD_BOOT_IMG=0)"
+        log "Melewati build boot.img karena BUILD_BOOT_IMG=0"
         return 0
     fi
 
-    log "Building boot.img..."
+    log "Building boot.img"
     if [[ ! -f "$MKBOOTIMG" ]]; then
-        git clone --depth=1 https://android.googlesource.com/platform/system/tools/mkbootimg "$MKBOOTIMG_DIR" 2>&1 | tee -a "$LOG"
+        git clone --depth=1 --quiet https://android.googlesource.com/platform/system/tools/mkbootimg "$MKBOOTIMG_DIR" 2>&1 | tee -a "$LOG"
     fi
     if [[ ! -f "$BOOT_RAMDISK_DIR/ramdisk-${DEVICE_NAME}" ]]; then
-        git clone --depth=1 https://github.com/frstprjkt/boot_samsung_sm7125 -b ramdisk "$BOOT_RAMDISK_DIR" 2>&1 | tee -a "$LOG"
+        git clone --depth=1 --quiet -b ramdisk https://github.com/frstprjkt/boot_samsung_sm7125 "$BOOT_RAMDISK_DIR" 2>&1 | tee -a "$LOG"
     fi
 
     local KERNEL_OUT="$OUT_DIR/arch/arm64/boot/Image"
@@ -333,9 +338,9 @@ do.systemless=1
 do.cleanup=1
 do.cleanuponabort=0
 device.name1=${DEVICE_NAME}
-device.name2=${DEVICE_ALT1}
-device.name3=${DEVICE_ALT2}
-device.name4=${DEVICE_MODEL}
+device.name2=
+device.name3=
+device.name4=
 device.name5=
 supported.versions=
 supported.patchlevels=
@@ -365,9 +370,9 @@ EOF
 }
 
 build_anykernel_zip() {
-    log "Building AnyKernel3 ZIP (PACK_DTB=${PACK_DTB}, PACK_DTBO=${PACK_DTBO})..."
+    log "Building AnyKernel3 ZIP | PACK_DTB=${PACK_DTB} PACK_DTBO=${PACK_DTBO}"
     if [[ ! -d "$ANYKERNEL_DIR" ]]; then
-        git clone --depth=1 -b "$ANYKERNEL_BRANCH" "$ANYKERNEL_REPO" "$ANYKERNEL_DIR" 2>&1 | tee -a "$LOG"
+        git clone --depth=1 --quiet -b "$ANYKERNEL_BRANCH" "$ANYKERNEL_REPO" "$ANYKERNEL_DIR" 2>&1 | tee -a "$LOG"
     fi
     [[ -f "$ANYKERNEL_DIR/META-INF/com/google/android/update-binary" ]] || {
         echo "AnyKernel3 tidak valid: update-binary tidak ditemukan" | tee -a "$LOG"
@@ -386,7 +391,7 @@ build_anykernel_zip() {
 
     gzip -n -9 -c "$RAW_IMAGE" > "$STAGE_DIR/Image.gz"
     test -s "$STAGE_DIR/Image.gz"
-    echo "Kompresi kernel: $(du -h "$RAW_IMAGE" | cut -f1) (Image) -> $(du -h "$STAGE_DIR/Image.gz" | cut -f1) (Image.gz)" | tee -a "$LOG"
+    echo "Kompresi kernel: $(du -h "$RAW_IMAGE" | cut -f1) Image -> $(du -h "$STAGE_DIR/Image.gz" | cut -f1) Image.gz" | tee -a "$LOG"
 
     if is_enabled "$PACK_DTB" && [[ -f "$DTB_FILE" ]]; then
         cp "$DTB_FILE" "$STAGE_DIR/dtb"
@@ -400,11 +405,12 @@ build_anykernel_zip() {
         write_clean_anykernel_sh "$AK3_SCRIPT"
     elif [[ -f "$AK3_SCRIPT" ]]; then
         sed -i -E \
-            -e "s|^[[:space:]]*kernel\.string=.*|kernel.string=Piko Kernel (${DEVICE_NAME}) by UlumDepl|g" \
+            -e "s|^[[:space:]]*kernel\.string=.*|kernel.string=Piko Kernel (${DEVICE_NAME}) by UlumDepl@GitHub|g" \
             -e "s|^[[:space:]]*device\.name1=.*|device.name1=${DEVICE_NAME}|g" \
-            -e "s|^[[:space:]]*device\.name2=.*|device.name2=${DEVICE_ALT1}|g" \
-            -e "s|^[[:space:]]*device\.name3=.*|device.name3=${DEVICE_ALT2}|g" \
-            -e "s|^[[:space:]]*device\.name4=.*|device.name4=${DEVICE_MODEL}|g" \
+            -e "s|^[[:space:]]*device\.name2=.*|device.name2=|g" \
+            -e "s|^[[:space:]]*device\.name3=.*|device.name3=|g" \
+            -e "s|^[[:space:]]*device\.name4=.*|device.name4=|g" \
+            -e "s|^[[:space:]]*device\.name5=.*|device.name5=|g" \
             -e "s|^[[:space:]]*BLOCK=.*|BLOCK=/dev/block/bootdevice/by-name/boot;|g" \
             -e "s|^[[:space:]]*block=.*|block=/dev/block/bootdevice/by-name/boot;|g" \
             -e "s|^[[:space:]]*IS_SLOT_DEVICE=.*|IS_SLOT_DEVICE=0;|g" \
@@ -420,7 +426,8 @@ build_anykernel_zip() {
 
     rm -rf "$STAGE_DIR/modules" "$STAGE_DIR/patch" "$STAGE_DIR/ramdisk"
 
-    (cd "$STAGE_DIR" && zip -r9 "$ZIP_PATH" . -x "*.git*" >/dev/null)
+    # Skip re-deflate .gz karena Image.gz sudah terkompresi gzip -9
+    (cd "$STAGE_DIR" && zip -r9 -n .gz "$ZIP_PATH" . -x "*.git*" >/dev/null)
 
     local ZIP_ENTRIES
     ZIP_ENTRIES="$(unzip -Z1 "$ZIP_PATH")"
@@ -439,12 +446,14 @@ build_anykernel_zip() {
     test -s "$ZIP_PATH"
 }
 
-#  5. Eksekusi Utama & Ringkasan Artefak
+# Eksekusi utama & ringkasan artefak
+mkdir -p "$(dirname "$LOG")"
 rm -f "$LOG"
+
 if is_enabled "$CLEAN_BUILD"; then
-    rm -rf "$OUT_DIR"
+    safe_clean_out
 elif [[ -f "$OUT_DIR/.config" ]]; then
-    echo "Catatan: CLEAN_BUILD=0 dan out/.config sudah ada."
+    log "Incremental build aktif: memakai ulang $OUT_DIR"
 fi
 mkdir -p "$OUT_DIR"
 
@@ -468,7 +477,7 @@ if [[ -f "$DTBO_IMG_PATH" ]]; then
     DTBO_SIZE="$(du -h "$DTBO_IMG_PATH" | cut -f1)"
 fi
 
-log "SHA-256 Artefak:"
+log "SHA-256 Artefak"
 sha256sum "${SUM_TARGETS[@]}" 2>&1 | tee -a "$LOG"
 
 export_env \
@@ -481,4 +490,4 @@ export_env \
     "KERNEL_REL=$KERNEL_REL" \
     "BROKEN_PIPE_COUNT=$BROKEN_PIPE_COUNT"
 
-log "Build selesai ($KERNEL_REL) | ZIP: $ZIP_SIZE | Boot: $BOOT_SIZE | DTBO: $DTBO_SIZE | Broken pipe: $BROKEN_PIPE_COUNT"
+log "Build selesai: $KERNEL_REL | ZIP $ZIP_SIZE | Boot $BOOT_SIZE | DTBO $DTBO_SIZE | Broken pipe ${BROKEN_PIPE_COUNT}x"
